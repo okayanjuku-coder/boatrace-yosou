@@ -6,7 +6,9 @@ import secrets
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, Response
+from pydantic import BaseModel
 import httpx
 from fastapi.templating import Jinja2Templates
 
@@ -15,6 +17,10 @@ from . import service, store
 ACCESS_KEY = os.environ.get("BOATPRED_ACCESS_KEY", "")
 
 app = FastAPI(title="競艇予想(個人用)", docs_url="/docs")
+# 公式サイトのページ上で動くブックマークレットから呼べるようにする
+app.add_middleware(CORSMiddleware, allow_origins=["https://www.boatrace.jp", "https://boatrace.jp"],
+                   allow_methods=["GET", "POST"], allow_headers=["content-type", "x-access-key"])
+STATIC = Path(__file__).resolve().parent.parent / "static"
 templates = Jinja2Templates(directory=str(Path(__file__).resolve().parent.parent / "templates"))
 
 
@@ -77,3 +83,74 @@ def index(request: Request, window: int = Query(45, ge=5, le=120)):
         "data": data, "stats": store.stats(), "key": request.query_params.get("key", ""),
         "window": window, "settled": settled,
     })
+
+
+# ---------------------------------------------------------------- ブラウザ経由
+# 公式サイトはサーバーからの直接取得を拒否するため、利用者のブラウザ(Museのブラウザなど)で
+# 公式ページを開き、そのページの内容をここに送って計算する。
+
+class PlanIn(BaseModel):
+    index_html: str
+    window: int = 45
+    max_races: int = 6
+
+
+class RacePages(BaseModel):
+    jcd: str
+    rno: int
+    racelist: str
+    beforeinfo: str
+    odds2tf: str
+    odds3f: str
+
+
+class AnalyzeIn(BaseModel):
+    hd: str
+    races: list[RacePages]
+
+
+class ResultPage(BaseModel):
+    hd: str
+    jcd: str
+    rno: int
+    raceresult: str
+
+
+class SettleIn(BaseModel):
+    results: list[ResultPage]
+
+
+@app.post("/api/plan", dependencies=[Depends(check_key)])
+def api_plan(body: PlanIn):
+    """本日のレース一覧のHTMLから、予想するレースと、結果を確認するレースを返す。"""
+    return {"hd": service.today_hd(),
+            "races": service.upcoming(min(max(body.window, 5), 120), min(max(body.max_races, 1), 10),
+                                      index_html=body.index_html),
+            "pending_results": service.pending_results()}
+
+
+@app.post("/api/analyze", dependencies=[Depends(check_key)])
+def api_analyze(body: AnalyzeIn):
+    """レースごとのページ(出走表・直前情報・オッズ)のHTMLから予想する。"""
+    return service.today_from_html(body.hd, [r.model_dump() for r in body.races])
+
+
+@app.post("/api/settle", dependencies=[Depends(check_key)])
+def api_settle(body: SettleIn):
+    """結果ページのHTMLで記録を確定し、成績を返す。"""
+    n = service.settle_from_html([r.model_dump() for r in body.results])
+    return {"newly_settled": n, **store.stats()}
+
+
+@app.get("/bm.js")
+def bookmarklet_js():
+    return Response((STATIC / "bm.js").read_text(encoding="utf-8"),
+                    media_type="application/javascript; charset=utf-8",
+                    headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup(request: Request):
+    """ブックマークレットの登録ページ。"""
+    base = str(request.base_url).rstrip("/").replace("http://", "https://")
+    return templates.TemplateResponse(request, "setup.html", {"base": base})

@@ -33,12 +33,21 @@ def _deadline_dt(hd: str, hhmm: str) -> datetime:
 
 
 def analyze_race(hd: str, jcd: str, rno: int) -> dict:
-    card = parse_racelist(fetch.racelist(jcd, rno, hd))
+    """公式サイトから取得して1レースを予想する(取得できる環境用)。"""
+    return analyze_html(hd, jcd, rno, fetch.racelist(jcd, rno, hd), fetch.beforeinfo(jcd, rno, hd),
+                        fetch.odds2(jcd, rno, hd), fetch.odds3f(jcd, rno, hd))
+
+
+def analyze_html(hd: str, jcd: str, rno: int, racelist_html: str, beforeinfo_html: str,
+                 odds2_html: str, odds3f_html: str) -> dict:
+    """ページのHTMLを受け取って1レースを予想する(ブラウザから渡される場合もこちら)。"""
+    card = parse_racelist(racelist_html)
     if len(card.entries) != 6:
-        return {"jcd": jcd, "rno": rno, "error": "出走表を読み取れませんでした(欠場などで6艇そろっていない可能性)"}
-    before = parse_beforeinfo(fetch.beforeinfo(jcd, rno, hd))
-    exacta, quinella = parse_odds2(fetch.odds2(jcd, rno, hd))
-    trio = parse_odds3f(fetch.odds3f(jcd, rno, hd))
+        return {"jcd": jcd, "venue": VENUES.get(jcd, jcd), "rno": rno,
+                "error": "出走表を読み取れませんでした(欠場などで6艇そろっていない可能性)"}
+    before = parse_beforeinfo(beforeinfo_html)
+    exacta, quinella = parse_odds2(odds2_html)
+    trio = parse_odds3f(odds3f_html)
 
     scores = score_boats(card.entries, before if before.available else None)
     probs = plackett_luce(scores)
@@ -67,11 +76,11 @@ def analyze_race(hd: str, jcd: str, rno: int) -> dict:
     return result
 
 
-def upcoming(window_min: int = 45, max_races: int = 6) -> list[dict]:
+def upcoming(window_min: int = 45, max_races: int = 6, index_html: str | None = None) -> list[dict]:
     hd = today_hd()
     now = now_jst()
     out = []
-    for v in parse_index(fetch.index(hd)):
+    for v in parse_index(index_html if index_html is not None else fetch.index(hd)):
         if not (v.next_rno and v.next_deadline):
             continue
         dl = _deadline_dt(hd, v.next_deadline)
@@ -94,6 +103,27 @@ def today(window_min: int = 45, max_races: int = 6) -> dict:
             a = {"jcd": r["jcd"], "venue": r["venue"], "rno": r["rno"], "error": str(e)}
         a["minutes_left"] = r["minutes_left"]
         races.append(a)
+    return finish_day(hd, races)
+
+
+def today_from_html(hd: str, pages: list[dict]) -> dict:
+    """ブラウザで取得したページ一式から、today() と同じ形の結果を作る。"""
+    now = now_jst()
+    races = []
+    for p in pages:
+        try:
+            a = analyze_html(hd, p["jcd"], int(p["rno"]), p["racelist"], p["beforeinfo"],
+                             p["odds2tf"], p["odds3f"])
+        except Exception as e:
+            log.exception("analyze failed")
+            a = {"jcd": p["jcd"], "venue": VENUES.get(p["jcd"], p["jcd"]), "rno": p["rno"], "error": str(e)}
+        if a.get("deadline"):
+            a["minutes_left"] = round((_deadline_dt(hd, a["deadline"]) - now).total_seconds() / 60)
+        races.append(a)
+    return finish_day(hd, races)
+
+
+def finish_day(hd: str, races: list[dict]) -> dict:
     # 今回の候補レースは記録を上書きするので、それ以外のレースで使った額を数える
     spent = store.spent_on(hd, exclude=[(a["jcd"], a["rno"]) for a in races])
     plan_day(races, spent)
@@ -122,6 +152,23 @@ def summary_text(buys: list[dict], races: list[dict]) -> str:
         bets = "、".join(f"{p['label']} {p['combo']}({p['stake']}円, 期待値{p['ev']:.2f})" for p in a["picks"])
         parts.append(f"{a['venue']}{a['rno']}R(締切{a['deadline']}): {bets}")
     return "おすすめ: " + " / ".join(parts)
+
+
+def pending_results(limit: int = 5) -> list[dict]:
+    """結果を取りに行くべきレース(締切から20分以上たった未確定のもの)。"""
+    now = now_jst()
+    return [{"hd": hd, "jcd": jcd, "rno": rno} for hd, jcd, rno, dl in store.unsettled_races(limit)
+            if dl and now >= _deadline_dt(hd, dl) + timedelta(minutes=20)]
+
+
+def settle_from_html(results: list[dict]) -> int:
+    n = 0
+    for r in results:
+        res = parse_result(r["raceresult"])
+        if res.finished:
+            store.settle(r["hd"], r["jcd"], int(r["rno"]), res.payouts)
+            n += 1
+    return n
 
 
 def settle_pending(limit: int = 5) -> int:

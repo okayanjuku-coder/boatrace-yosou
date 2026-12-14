@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>競艇予想ブックマークレットの登録</title>
+<style>body{font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;max-width:680px;margin:0 auto;padding:16px;line-height:1.7}
+input,textarea{width:100%;font:inherit;padding:6px}textarea{height:110px;font-family:monospace;font-size:12px}
+a.bm{display:inline-block;padding:8px 14px;background:#0f766e;color:#fff;border-radius:8px;text-decoration:none}</style></head>
+<body>
+<h1>競艇予想ブックマークレット</h1>
+<p>公式サイトはサーバーからの取得を断るため、あなたのブラウザ(Museのブラウザなど)で公式サイトを開き、その上でこのブックマークレットを実行します。
+読み込むのは締切の近いレースのページだけで、1秒以上の間隔をあけます。</p>
+<p>1. アクセスキーを入力(このページの中だけで使い、どこにも送りません)</p>
+<input id="key" placeholder="アクセスキー">
+<p>2. 下のボタンをブックマークバーにドラッグするか、下のコードをブックマークのURLに貼り付けて保存</p>
+<p><a class="bm" id="bm" href="#">競艇予想</a></p>
+<textarea id="code" readonly></textarea>
+<p>3. <a href="https://www.boatrace.jp/owpc/pc/race/index" target="_blank" rel="noopener">ボートレース公式サイトの「本日のレース」</a>を開き、保存したブックマークを押す</p>
+<p><b>Museに頼む場合:</b>「boatrace.jp の本日のレースのページを開いて、アドレスバーに次のコードを入力して実行し、表示されたおすすめを教えて」と、上のコードを渡します。</p>
+<script>
+const base = {{ base|tojson }};
+const make = () => {
+  const k = encodeURIComponent(document.getElementById("key").value.trim());
+  const code = `javascript:(()=>{const s=document.createElement('script');s.src='${base}/bm.js?key=${k}&window=45&t='+Date.now();document.body.appendChild(s)})()`;
+  document.getElementById("bm").href = code;
+  document.getElementById("code").value = code;
+};
+document.getElementById("key").addEventListener("input", make); make();
+</script>
+</body></html>

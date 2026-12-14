@@ -52,3 +52,20 @@ def test_access_key(monkeypatch):
     assert c.get("/api/stats?key=secret").status_code == 200
     monkeypatch.setattr(main, "ACCESS_KEY", "a+b/c=")
     assert c.get("/api/stats?key=a+b/c=").status_code == 200  # + が空白になっても通る
+
+
+def test_browser_flow():
+    """ブラウザからページのHTMLを受け取る流れ(plan → analyze → settle)。"""
+    from boatpred.main import app
+    c = TestClient(app)
+    plan = c.post("/api/plan", json={"index_html": html("index")}).json()
+    assert plan["races"][0]["jcd"] == "20"
+    pages = {"jcd": "20", "rno": 11, "racelist": html("racelist"), "beforeinfo": html("beforeinfo"),
+             "odds2tf": html("odds2tf"), "odds3f": html("odds3f")}
+    out = c.post("/api/analyze", json={"hd": "20261214", "races": [pages]}).json()
+    assert out["races"][0]["venue"] == "若松" and out["races"][0]["minutes_left"] == 8
+    r = c.post("/api/settle", json={"results": [{"hd": "20261214", "jcd": "02", "rno": 12,
+                                                  "raceresult": html("raceresult")}]})
+    assert r.status_code == 200
+    assert c.get("/bm.js").headers["content-type"].startswith("application/javascript")
+    assert "競艇予想" in c.get("/setup").text

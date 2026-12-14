@@ -22,7 +22,9 @@ def check_key(request: Request) -> None:
     if not ACCESS_KEY:
         return
     given = request.query_params.get("key") or request.headers.get("x-access-key") or ""
-    if not secrets.compare_digest(given, ACCESS_KEY):
+    # Render が自動で作るキーには + / = が入ることがあり、URLに貼ると + が空白になるため戻す
+    given = given.strip().replace(" ", "+")
+    if not secrets.compare_digest(given.encode(), ACCESS_KEY.strip().encode()):
         raise HTTPException(status_code=401, detail="key が違います")
 
 

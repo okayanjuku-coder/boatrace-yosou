@@ -50,3 +50,5 @@ def test_access_key(monkeypatch):
     c = TestClient(main.app)
     assert c.get("/api/stats").status_code == 401
     assert c.get("/api/stats?key=secret").status_code == 200
+    monkeypatch.setattr(main, "ACCESS_KEY", "a+b/c=")
+    assert c.get("/api/stats?key=a+b/c=").status_code == 200  # + が空白になっても通る

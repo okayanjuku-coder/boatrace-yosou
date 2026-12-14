@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>競艇予想(個人用)</title>
+<style>
+  :root { --fg:#1d2430; --muted:#6b7280; --line:#e5e7eb; --buy:#0f766e; --skip:#9ca3af; --bg:#f8fafc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.25rem; margin: 4px 0 8px; }
+  .note { font-size: .8rem; color: var(--muted); line-height: 1.5; }
+  .summary { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; margin:12px 0; font-weight:600; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; margin:10px 0; }
+  .head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; }
+  .race { font-weight:700; font-size:1.05rem; }
+  .badge { font-size:.8rem; padding:2px 8px; border-radius:999px; color:#fff; background:var(--skip); white-space:nowrap; }
+  .badge.buy { background: var(--buy); }
+  table { width:100%; border-collapse: collapse; font-size:.85rem; margin-top:8px; }
+  th, td { padding:4px 6px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child, td.l, th.l { text-align:left; }
+  .b1{background:#fff;color:#000;border:1px solid #999}.b2{background:#000;color:#fff}.b3{background:#e53935;color:#fff}
+  .b4{background:#1e63d6;color:#fff}.b5{background:#f4c400;color:#000}.b6{background:#1b9e47;color:#fff}
+  .boat { display:inline-block; width:1.4em; text-align:center; border-radius:3px; font-weight:700; }
+  .picks { margin-top:8px; padding:8px; background:#f0fdfa; border-radius:8px; font-weight:600; }
+  details { margin-top:6px; font-size:.85rem; }
+  .stats { font-size:.9rem; }
+  a { color: var(--buy); }
+</style>
+</head>
+<body>
+<main>
+  <h1>競艇予想(1日{{ data.daily_budget }}円まで)</h1>
+  <p class="note">{{ data.disclaimer }}</p>
+  <div class="summary">{{ data.summary }}</div>
+  <p class="note">更新: {{ data.generated_at[11:16] }} / {{ window }}分以内に締切のレース ・
+    <a href="?window={{ window }}{% if key %}&key={{ key }}{% endif %}">再読み込み</a></p>
+
+  {% for r in data.races %}
+  <div class="card">
+    <div class="head">
+      <span class="race">{{ r.venue }} {{ r.rno }}R <span class="note">締切 {{ r.deadline }}{% if r.minutes_left is defined %}(あと{{ r.minutes_left }}分){% endif %}</span></span>
+      <span class="badge {% if r.decision == '買う' %}buy{% endif %}">{{ r.decision or '見送り' }}</span>
+    </div>
+    {% if r.error %}<p class="note">{{ r.error }}</p>{% else %}
+    {% if r.picks and r.decision == '買う' %}
+    <div class="picks">
+      {% for p in r.picks %}{{ p.label }} {{ p.combo }} … {{ p.stake }}円(オッズ{{ p.odds }} / 的中{{ (p.prob*100)|round(1) }}% / 期待値{{ "%.2f"|format(p.ev) }})<br>{% endfor %}
+    </div>
+    {% elif r.note %}<p class="note">{{ r.note }}</p>{% endif %}
+    <table>
+      <tr><th class="l">艇</th><th class="l">選手</th><th>級</th><th>全国勝率</th><th>モーター2連</th><th>展示</th><th>1着確率</th></tr>
+      {% for b in r.boats %}
+      <tr><td><span class="boat b{{ b.boat }}">{{ b.boat }}</span>{% if b.course != b.boat %}<span class="note">({{ b.course }}コース)</span>{% endif %}</td>
+        <td class="l">{{ b.name }}</td><td>{{ b.grade }}</td><td>{{ b.nat_win }}</td><td>{{ b.motor_2 }}</td>
+        <td>{{ b.exhibition_time or '-' }}</td><td>{{ (b.win_prob*100)|round(1) }}%</td></tr>
+      {% endfor %}
+    </table>
+    <details><summary>期待値の高い買い目(上位)</summary>
+      <table><tr><th class="l">買い目</th><th>オッズ</th><th>的中確率</th><th>期待値</th></tr>
+      {% for p in r.top_bets %}<tr><td class="l">{{ p.label }} {{ p.combo }}</td><td>{{ p.odds }}</td><td>{{ (p.prob*100)|round(1) }}%</td><td>{{ "%.2f"|format(p.ev) }}</td></tr>{% endfor %}
+      </table></details>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="note">表示できるレースがありません。</p>
+  {% endfor %}
+
+  <div class="card stats">
+    <b>おすすめどおりに買っていた場合の成績</b>
+    {% if stats.total_stake %}
+    <p>{{ stats.bets }}点 / 的中{{ stats.hits }}点 ・ 購入 {{ stats.total_stake }}円 → 払戻 {{ stats.total_payout }}円(回収率 {{ (stats.roi*100)|round(1) }}%)</p>
+    {% else %}<p class="note">まだ結果の出た記録がありません。</p>{% endif %}
+  </div>
+  <p class="note">データ: BOAT RACE オフィシャルウェブサイト。個人利用のため、取得は必要なページだけ・間隔をあけて行っています。
+    エージェント向け: <code>/api/today</code>、<code>/api/race?jcd=12&amp;rno=11</code>、<code>/api/stats</code></p>
+</main>
+</body>
+</html>

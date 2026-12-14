@@ -62,7 +62,19 @@
 2. このリポジトリを「Code」→「Download ZIP」で取得して展開
 3. `start.bat` をダブルクリック。ブラウザで画面が開きます(アクセスキーは `key.txt` に自動で作られます)
 
-### Muse やスマホから使う
+### 外出先から Muse やスマホで使う(おすすめ: ngrok)
+
+家のPCを付けたままにして、毎回同じURLで外から入れるようにします。
+
+1. [ngrok](https://dashboard.ngrok.com/signup) に無料登録
+2. `start.bat` を動かしたまま `ngrok.bat` をダブルクリック(初回は ngrok のインストールと Authtoken の貼り付け)
+3. 表示される `https://〜.ngrok-free.app` が固定のURLです。Muse に「`https://〜.ngrok-free.app/api/today?key=(key.txt の中身)` を開いて、今のおすすめを教えて」と頼みます
+
+無料プランでは、ブラウザで初めて開いたときに ngrok の確認ページが出るので「Visit Site」を押します(7日間は出なくなります)。
+PCがスリープすると使えないので、Windowsの「設定」→「システム」→「電源」で、電源接続時のスリープを「なし」にします。
+PCの起動時に自動で立ち上げたい場合は、`start.bat` と `ngrok.bat` のショートカットを `shell:startup` フォルダに入れます。
+
+### 一時的なURLで使う(登録不要)
 
 `start.bat` を動かしたまま `tunnel.bat` をダブルクリックすると、
 `https://〜.trycloudflare.com` という外から入れるURLが表示されます(起動するたびに変わります)。

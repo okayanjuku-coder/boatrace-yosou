@@ -6,7 +6,8 @@ import secrets
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+import httpx
 from fastapi.templating import Jinja2Templates
 
 from . import service, store
@@ -26,6 +27,21 @@ def check_key(request: Request) -> None:
     given = given.strip().replace(" ", "+")
     if not secrets.compare_digest(given.encode(), ACCESS_KEY.strip().encode()):
         raise HTTPException(status_code=401, detail="key が違います")
+
+
+@app.exception_handler(httpx.HTTPError)
+async def upstream_error(request: Request, exc: httpx.HTTPError):
+    """公式サイトから取得できなかったときに、原因が分かる形で返す。"""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return JSONResponse(status_code=502, content={
+        "error": "公式サイトからデータを取得できませんでした",
+        "upstream_status": status, "detail": f"{type(exc).__name__}: {exc}"[:300]})
+
+
+@app.exception_handler(Exception)
+async def any_error(request: Request, exc: Exception):
+    return JSONResponse(status_code=500, content={
+        "error": "アプリ内でエラーが起きました", "detail": f"{type(exc).__name__}: {exc}"[:300]})
 
 
 @app.get("/healthz")

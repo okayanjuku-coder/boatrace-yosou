@@ -154,3 +154,42 @@ def setup(request: Request):
     """ブックマークレットの登録ページ。"""
     base = str(request.base_url).rstrip("/").replace("http://", "https://")
     return templates.TemplateResponse(request, "setup.html", {"base": base})
+
+
+# ---------------------------------------------------------------- 数字をURLで渡す(Muse向け)
+from . import manual  # noqa: E402
+
+
+def _manual(request: Request, fn):
+    q = dict(request.query_params)
+    try:
+        if fn == "run":
+            return manual.run(q, service.today_hd(), service.now_jst().isoformat())
+        return manual.settle(q)
+    except manual.InputError as e:
+        return {"error": str(e), "help": "/muse に使い方があります"}
+
+
+@app.get("/api/m", dependencies=[Depends(check_key)])
+def api_manual(request: Request):
+    """公式ページで読んだ数字から予想する(JSON)。使い方は /muse。"""
+    return _manual(request, "run")
+
+
+@app.get("/m", response_class=HTMLResponse, dependencies=[Depends(check_key)])
+def page_manual(request: Request):
+    """/api/m と同じ内容を、読みやすい画面で返す。"""
+    return templates.TemplateResponse(request, "manual.html", {"r": _manual(request, "run")})
+
+
+@app.get("/api/m/result", dependencies=[Depends(check_key)])
+def api_manual_result(request: Request):
+    """結果の払戻金を記録する。例: ?hd=20261215&jcd=24&rno=12&t2=1-2:450&f2=1=2:300&f3=1=2=3:800"""
+    return _manual(request, "settle")
+
+
+@app.get("/muse", response_class=HTMLResponse)
+def muse_help(request: Request):
+    """Muse などのエージェントに渡す手順。"""
+    base = str(request.base_url).rstrip("/").replace("http://", "https://")
+    return templates.TemplateResponse(request, "muse.html", {"base": base})

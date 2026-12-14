@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>競艇予想</title>
+<style>body{font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;max-width:680px;margin:0 auto;padding:16px;line-height:1.7}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;padding:4px 6px;text-align:left}
+.big{font-size:1.2rem;font-weight:700;background:#f0fdfa;padding:10px;border-radius:8px}</style></head>
+<body>
+{% if r.error %}
+<h1>入力エラー</h1>
+<p class="big">{{ r.error }}</p>
+<p>使い方は <a href="/muse">/muse</a> を見てください。</p>
+{% else %}
+<h1>{{ r.venue }} {{ r.rno }}R {% if r.deadline %}(締切 {{ r.deadline }}){% endif %}</h1>
+<p class="big">判定: {{ r.decision }}</p>
+{% if r.summary %}<p class="big">{{ r.summary }}</p>{% endif %}
+{% if r.next %}<p><b>次にすること:</b> {{ r.next }}</p>{% endif %}
+<h2>1着確率</h2>
+<table><tr><th>艇</th><th>1着確率</th><th>モデルだけの1着確率</th></tr>
+{% for b, p in r.win_prob.items() %}<tr><td>{{ b }}号艇</td><td>{{ (p*100)|round(1) }}%</td><td>{{ (r.model_win_prob[b]*100)|round(1) }}%</td></tr>{% endfor %}
+</table>
+<h2>買い目の候補</h2>
+<table><tr><th>買い目</th><th>オッズのコード</th><th>的中確率</th><th>必要オッズ</th><th>実際のオッズ</th><th>期待値</th></tr>
+{% for c in r.candidates %}<tr><td>{{ c.label }} {{ c.combo }}</td><td>{{ c.code }}:{{ c.combo }}</td><td>{{ (c.prob*100)|round(1) }}%</td>
+<td>{{ c.need_odds }}倍以上</td><td>{{ c.odds or '-' }}</td><td>{{ c.ev or '-' }}</td></tr>{% endfor %}
+</table>
+{% if r.picks %}<h2>買う買い目</h2><ul>{% for p in r.picks %}<li>{{ p.label }} {{ p.combo }} … {{ p.stake }}円(オッズ{{ p.odds }}, 期待値{{ "%.2f"|format(p.ev) }})</li>{% endfor %}</ul>
+<p>今日の合計: {{ r.spent_today }}円 / {{ r.daily_budget }}円</p>{% endif %}
+<p style="color:#6b7280;font-size:.85rem">舟券は売上の約25%が控除され、平均の払戻率は約75%です。この予想は損を減らすための目安で、儲けを保証しません。</p>
+{% endif %}
+</body></html>

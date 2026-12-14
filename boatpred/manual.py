@@ -14,14 +14,14 @@ import re
 from dataclasses import dataclass
 
 from . import store
-from .model import Probabilities, plackett_luce, score_boats
+from .model import Probabilities, plackett_luce, predict, staged_probs, trained
 from .parse import VENUES, BeforeInfo, Entry
 from .strategy import (DAILY_BUDGET, KIND_LABEL, MAX_BETS_PER_RACE, MAX_ODDS, MIN_EV, MIN_PROB,
                        MODEL_WEIGHT, UNIT)
 
 # 候補として出す数(種類ごと)
-N_CANDIDATES = {"exacta": 4, "quinella": 3, "trio": 4}
-KIND_CODE = {"2t": "exacta", "2f": "quinella", "3f": "trio"}
+N_CANDIDATES = {"win": 1, "exacta": 4, "quinella": 3, "trio": 4}
+KIND_CODE = {"1t": "win", "2t": "exacta", "2f": "quinella", "3f": "trio"}
 CODE_OF = {v: k for k, v in KIND_CODE.items()}
 
 
@@ -68,6 +68,8 @@ def parse_params(q: dict) -> ManualRace:
     except ValueError:
         raise InputError("rno(レース番号)が必要です")
     win = _list(q.get("win"), "win(全国勝率)", required=True)
+    win2 = _list(q.get("win2"), "win2(全国2連率)") or [None] * 6
+    boat2 = _list(q.get("boat"), "boat(ボート2連率)") or [None] * 6
     grade = _list(q.get("grade"), "grade(級別)", cast=str) or [""] * 6
     local = _list(q.get("local"), "local(当地勝率)") or [None] * 6
     motor = _list(q.get("motor"), "motor(モーター2連率)") or [None] * 6
@@ -75,8 +77,8 @@ def parse_params(q: dict) -> ManualRace:
     fcount = _list(q.get("f"), "f(F数)") or [0] * 6
     entries = [Entry(boat=i + 1, toban="", name="", grade=grade[i], age=None, weight=None,
                      f_count=int(fcount[i] or 0), l_count=0, avg_st=st[i],
-                     nat_win=win[i], nat_2=None, nat_3=None, loc_win=local[i], loc_2=None, loc_3=None,
-                     motor_no="", motor_2=motor[i], motor_3=None, boat_no="", boat_2=None, boat_3=None)
+                     nat_win=win[i], nat_2=win2[i], nat_3=None, loc_win=local[i], loc_2=None, loc_3=None,
+                     motor_no="", motor_2=motor[i], motor_3=None, boat_no="", boat_2=boat2[i], boat_3=None)
                for i in range(6)]
     ex = _list(q.get("ex"), "ex(展示タイム)")
     course = _list(q.get("course"), "course(進入コース)", cast=int)
@@ -87,14 +89,14 @@ def parse_params(q: dict) -> ManualRace:
         before = BeforeInfo(
             exhibition_time={i + 1: v for i, v in enumerate(ex) if v},
             tilt={}, start_course={i + 1: c for i, c in enumerate(course)} if course else {},
-            start_st={}, weather={})
+            start_st={}, weather={"風速": q.get("wind", ""), "波高": q.get("wave", "")})
     tan = _list(q.get("tan"), "tan(単勝オッズ)")
     return ManualRace(jcd, rno, (q.get("dl") or "").strip(), entries, before, tan)
 
 
 def blended_probs(race: ManualRace) -> tuple[Probabilities, dict[int, float]]:
     """モデルの1着確率と単勝オッズから読む市場の1着確率を混ぜ、それを強さにして着順確率を出す。"""
-    model = plackett_luce(score_boats(race.entries, race.before))
+    model, _, _ = predict(race.jcd, race.entries, race.before)
     model_win = dict(model.win)
     if race.tan and all(t and t > 0 for t in race.tan):
         inv = [1 / t for t in race.tan]
@@ -102,15 +104,19 @@ def blended_probs(race: ManualRace) -> tuple[Probabilities, dict[int, float]]:
         market = {i + 1: v / tot for i, v in enumerate(inv)}
         win = {b: MODEL_WEIGHT * model_win[b] + (1 - MODEL_WEIGHT) * market[b] for b in model_win}
     else:
-        win = model_win
+        return model, model_win
+    strength = {b: math.log(max(p, 1e-6)) for b, p in win.items()}
+    w = trained()
+    if w:
+        return staged_probs(strength, w["lam2"], w["lam3"]), model_win
     from .model import BoatScore
-    scores = [BoatScore(b, b, math.log(max(p, 1e-6)), {}) for b, p in win.items()]
-    return plackett_luce(scores), model_win
+    return plackett_luce([BoatScore(b, b, s, {}) for b, s in strength.items()]), model_win
 
 
 def candidates(probs: Probabilities) -> list[dict]:
     out = []
-    for kind, table in (("exacta", probs.exacta()), ("quinella", probs.quinella()), ("trio", probs.trio())):
+    win = {(b,): p for b, p in probs.win.items()}
+    for kind, table in (("win", win), ("exacta", probs.exacta()), ("quinella", probs.quinella()), ("trio", probs.trio())):
         ranked = sorted(((k, p) for k, p in table.items() if p >= MIN_PROB), key=lambda kv: -kv[1])
         for k, p in ranked[:N_CANDIDATES[kind]]:
             need = MIN_EV / p
@@ -131,7 +137,7 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     for part in re.split(r"[,、\s]+", raw.strip()):
         if not part:
             continue
-        m = re.fullmatch(r"(2t|2f|3f):([1-6](?:[-=][1-6]){1,2}):([\d.]+)", part)
+        m = re.fullmatch(r"(1t|2t|2f|3f):([1-6](?:[-=][1-6]){0,2}):([\d.]+)", part)
         if not m:
             raise InputError(f"odds の {part} を読めません(例: 2t:1-2:5.4)")
         kind = KIND_CODE[m.group(1)]
@@ -148,6 +154,10 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
     probs, model_win = blended_probs(race)
     cands = candidates(probs)
     odds = parse_odds(q.get("odds"))
+    if odds and race.tan:  # 単勝は最初に読んだ単勝オッズを使う
+        for b, t in enumerate(race.tan, start=1):
+            if t:
+                odds.setdefault(("win", str(b)), t)
     res = {
         "hd": hd, "jcd": race.jcd, "venue": VENUES[race.jcd], "rno": race.rno, "deadline": race.deadline,
         "exhibition_ready": race.before is not None,
@@ -203,15 +213,15 @@ def settle(q: dict) -> dict:
     jcd = (q.get("jcd") or "").zfill(2)
     rno = int(q.get("rno", "0") or 0)
     payouts: dict[str, dict] = {}
-    for code, kind in (("t2", "2連単"), ("f2", "2連複"), ("f3", "3連複")):
+    for code, kind in (("t1", "単勝"), ("t2", "2連単"), ("f2", "2連複"), ("f3", "3連複")):
         raw = q.get(code)
         if not raw:
             continue
-        m = re.fullmatch(r"([1-6](?:[-=][1-6]){1,2}):(\d+)", raw.strip().replace(",", ""))
+        m = re.fullmatch(r"([1-6](?:[-=][1-6]){0,2}):(\d+)", raw.strip().replace(",", ""))
         if not m:
             raise InputError(f"{code} は 4-5:3850 の形で入れてください")
         nums = [int(x) for x in re.split(r"[-=]", m.group(1))]
-        key = tuple(nums) if kind == "2連単" else tuple(sorted(nums))
+        key = tuple(nums) if kind in ("2連単", "単勝") else tuple(sorted(nums))
         payouts[kind] = {key: int(m.group(2))}
     if not (re.fullmatch(r"\d{8}", hd) and jcd in VENUES and rno and payouts):
         raise InputError("hd(日付8桁)・jcd・rno と、t2/f2/f3 のどれかが必要です")

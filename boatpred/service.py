@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from . import fetch, store
-from .model import plackett_luce, score_boats
+from .model import predict
 from .parse import (VENUES, parse_beforeinfo, parse_index, parse_odds2, parse_odds3f,
                     parse_racelist, parse_result)
 from .strategy import DAILY_BUDGET, evaluate, pick, plan_day, race_rating
@@ -49,8 +49,7 @@ def analyze_html(hd: str, jcd: str, rno: int, racelist_html: str, beforeinfo_htm
     exacta, quinella = parse_odds2(odds2_html)
     trio = parse_odds3f(odds3f_html)
 
-    scores = score_boats(card.entries, before if before.available else None)
-    probs = plackett_luce(scores)
+    probs, course, model_name = predict(jcd, card.entries, before if before.available else None)
     bets = evaluate(probs, {"exacta": exacta, "quinella": quinella, "trio": trio})
     picks = pick(bets) if before.available else []
     deadline = card.deadlines.get(rno, "")
@@ -61,13 +60,14 @@ def analyze_html(hd: str, jcd: str, rno: int, racelist_html: str, beforeinfo_htm
         "title": card.title, "deadline": deadline,
         "exhibition_ready": before.available,
         "weather": before.weather,
+        "model": model_name,
         "boats": [{
-            "boat": s.boat, "course": s.course, "name": names[s.boat].name,
-            "grade": names[s.boat].grade, "nat_win": names[s.boat].nat_win,
-            "motor_2": names[s.boat].motor_2,
-            "exhibition_time": before.exhibition_time.get(s.boat),
-            "win_prob": round(probs.win[s.boat], 3),
-        } for s in scores],
+            "boat": b, "course": course.get(b, b), "name": names[b].name,
+            "grade": names[b].grade, "nat_win": names[b].nat_win,
+            "motor_2": names[b].motor_2,
+            "exhibition_time": before.exhibition_time.get(b),
+            "win_prob": round(probs.win[b], 3),
+        } for b in sorted(names)],
         "picks": [b.to_dict() for b in picks],
         "rating": round(race_rating(picks), 4),
         "top_bets": [b.to_dict() for b in bets[:8]],

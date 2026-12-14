@@ -34,7 +34,7 @@ def test_two_steps_and_settle():
     # 結果を記録
     c.get(Q + "&odds=" + odds)
     p = r2["picks"][0]
-    code = {"exacta": "t2", "quinella": "f2", "trio": "f3"}[p["kind"]]
+    code = {"win": "t1", "exacta": "t2", "quinella": "f2", "trio": "f3"}[p["kind"]]
     s = c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&{code}={p['combo']}:500").json()
     assert s["hits"] == 1 and s["total_payout"] == 500
 

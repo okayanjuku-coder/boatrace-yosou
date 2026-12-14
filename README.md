@@ -117,8 +117,17 @@ python -m pytest
 | `BOATPRED_MODEL_WEIGHT` | 0.5 | モデルと市場の混ぜ具合(1.0でモデルのみ) |
 | `BOATPRED_MIN_INTERVAL` | 1.0 | 公式サイトへのリクエスト間隔(秒) |
 
+## 過去データでの学習と検証
+
+`tools/train.py` で、公式の過去データ(番組表 B・競走成績 K)から係数を学習し、学習に使っていない期間で検証します。
+結果は [docs/backtest.md](docs/backtest.md)、係数は `boatpred/weights.json`(あればアプリが自動で使う)。
+
+```bash
+pip install -r requirements-train.txt
+python tools/train.py --data <K/ と B/ のあるフォルダ> --train-until 2025-12-31
+```
+
 ## 今後の改善
 
-- 公式の過去データ(競走成績・番組表)で係数を学習し、確率が実際の的中率と合っているか検証する
-- 場ごとのコース別1着率を使う
+- オッズを含めた期待値での買い方は、過去のオッズが手に入らないため検証できていない。アプリの記録(実際に出したおすすめと結果)で確かめる
 - 成績の記録を消えない保存先(無料のDBなど)に移す

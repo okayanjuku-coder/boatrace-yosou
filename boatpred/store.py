@@ -56,14 +56,14 @@ def unsettled_races(limit: int = 5) -> list[tuple[str, str, int, str]]:
 
 
 def settle(hd: str, jcd: str, rno: int, payouts: dict[str, dict], refund: bool = False) -> None:
-    kind_map = {"exacta": "2連単", "quinella": "2連複", "trio": "3連複"}
+    kind_map = {"win": "単勝", "exacta": "2連単", "quinella": "2連複", "trio": "3連複"}
     with _lock, _conn() as c:
         rows = c.execute("SELECT kind, combo, stake FROM picks WHERE hd=? AND jcd=? AND rno=?",
                          (hd, jcd, rno)).fetchall()
         for kind, combo, stake in rows:
             nums = tuple(int(x) for x in combo.replace("=", "-").split("-"))
             table = payouts.get(kind_map[kind], {})
-            key = nums if kind == "exacta" else tuple(sorted(nums))
+            key = nums if kind in ("exacta", "win") else tuple(sorted(nums))
             pay = stake if refund else table.get(key, 0) * stake // 100
             c.execute("UPDATE picks SET payout=?, settled=1 WHERE hd=? AND jcd=? AND rno=? "
                       "AND kind=? AND combo=?", (pay, hd, jcd, rno, kind, combo))

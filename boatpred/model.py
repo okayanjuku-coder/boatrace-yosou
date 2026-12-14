@@ -1,4 +1,9 @@
-"""各艇の着順確率を出すモデル(v1)。
+"""各艇の着順確率を出すモデル。
+
+weights.json(tools/train.py で過去データから学習した係数)があればそれを使う(v2)。
+無ければ下の経験則による v1 を使う。
+
+--- v1 の説明 ---
 
 各艇に「強さ」s_i = exp(score_i) を与え、Plackett-Luce モデルで
 1着 = s_i / Σs、2着 = s_j / (Σs - s_i)、... と順に確率を出す。
@@ -125,3 +130,74 @@ def blend(model: dict[tuple, float], market: dict[tuple, float], w: float) -> di
         return dict(model)
     return {k: w * model.get(k, 0.0) + (1 - w) * market.get(k, 0.0)
             for k in set(model) | set(market)}
+
+
+# ---------------------------------------------------------------- v2: 学習済みモデル
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from .features import FEATURES, race_matrix  # noqa: E402
+
+WEIGHTS_PATH = Path(__file__).resolve().parent / "weights.json"
+_trained = None
+
+
+def trained() -> dict | None:
+    global _trained
+    if _trained is None and WEIGHTS_PATH.exists():
+        w = json.loads(WEIGHTS_PATH.read_text())
+        if w.get("features") == FEATURES:
+            _trained = w
+    return _trained
+
+
+def staged_probs(strength: dict[int, float], lam2: float, lam3: float) -> Probabilities:
+    """1着は強さそのもの、2着・3着は強さを lam 倍した確率で順に決まるとして全着順の確率を出す。"""
+    boats = sorted(strength)
+    def softmax(keys, lam):
+        m = max(strength[k] for k in keys)
+        e = {k: math.exp(lam * (strength[k] - m)) for k in keys}
+        t = sum(e.values())
+        return {k: v / t for k, v in e.items()}
+    p1 = softmax(boats, 1.0)
+    tri = {}
+    for a in boats:
+        r2 = [b for b in boats if b != a]
+        p2 = softmax(r2, lam2)
+        for b in r2:
+            r3 = [c for c in r2 if c != b]
+            p3 = softmax(r3, lam3)
+            for c in r3:
+                tri[(a, b, c)] = p1[a] * p2[b] * p3[c]
+    return Probabilities(p1, tri)
+
+
+def predict_trained(jcd: str, entries: list[Entry], before: BeforeInfo | None,
+                    wind: float = 0, wave: float = 0) -> tuple[Probabilities, dict[int, int]]:
+    w = trained()
+    course = before.start_course if before and before.start_course else {e.boat: e.boat for e in entries}
+    rows = race_matrix(jcd, [{
+        "course": course.get(e.boat, e.boat), "grade": e.grade, "nat_win": e.nat_win, "nat_2": e.nat_2,
+        "loc_win": e.loc_win, "motor_2": e.motor_2, "boat_2": e.boat_2,
+        "exhibition": before.exhibition_time.get(e.boat) if before else None,
+        "age": e.age, "weight": e.weight,
+    } for e in sorted(entries, key=lambda x: x.boat)], wind=wind, wave=wave)
+    strength = {e.boat: sum(b * x for b, x in zip(w["beta"], row))
+                for e, row in zip(sorted(entries, key=lambda x: x.boat), rows)}
+    return staged_probs(strength, w["lam2"], w["lam3"]), course
+
+
+def predict(jcd: str, entries: list[Entry], before: BeforeInfo | None) -> tuple[Probabilities, dict[int, int], str]:
+    """(着順確率, 艇番→コース, モデル名)"""
+    wind = wave = 0.0
+    if before and before.weather:
+        import re
+        m = re.search(r"\d+", before.weather.get("風速", "") or "")
+        wind = float(m.group()) if m else 0.0
+        m = re.search(r"\d+", before.weather.get("波高", "") or "")
+        wave = float(m.group()) if m else 0.0
+    if trained():
+        p, course = predict_trained(jcd, entries, before, wind, wave)
+        return p, course, "v2(過去データで学習)"
+    scores = score_boats(entries, before)
+    return plackett_luce(scores), {s.boat: s.course for s in scores}, "v1(経験則)"

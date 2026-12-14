@@ -16,7 +16,7 @@ MAX_ODDS = 60.0          # モデルの誤差が大きい高配当は追わな�
 MAX_BETS_PER_RACE = 3
 MODEL_WEIGHT = float(os.environ.get("BOATPRED_MODEL_WEIGHT", "0.5"))
 
-KIND_LABEL = {"exacta": "2連単", "quinella": "2連複", "trio": "3連複"}
+KIND_LABEL = {"win": "単勝", "exacta": "2連単", "quinella": "2連複", "trio": "3連複"}
 
 
 @dataclass

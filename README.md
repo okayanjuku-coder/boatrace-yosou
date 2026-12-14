@@ -54,14 +54,20 @@
 
 という作りにしています。
 
-## Render に置く
+## 自分のPC(Windows)で動かす
 
-1. [Render](https://render.com/) に GitHub アカウントでログイン
-2. 「New +」→「Blueprint」→ このリポジトリを選ぶ(`render.yaml` を読み込みます)
-3. デプロイ後、Render の「Environment」で `BOATPRED_ACCESS_KEY` の値を確認し、URLに `?key=...` を付けて開く
+公式サイトは海外やデータセンターのサーバー(Render など)からのアクセスを拒否するため、自宅のPCで動かします。
 
-無料プランは15分アクセスがないと停止し、次に開くときに起動まで1分ほどかかります。
-また、再起動すると成績の記録(`data/picks.db`)が消えます。
+1. [Python](https://www.python.org/downloads/) をインストール(「Add python.exe to PATH」にチェック)
+2. このリポジトリを「Code」→「Download ZIP」で取得して展開
+3. `start.bat` をダブルクリック。ブラウザで画面が開きます(アクセスキーは `key.txt` に自動で作られます)
+
+### Muse やスマホから使う
+
+`start.bat` を動かしたまま `tunnel.bat` をダブルクリックすると、
+`https://〜.trycloudflare.com` という外から入れるURLが表示されます(起動するたびに変わります)。
+Muse には「`https://〜.trycloudflare.com/api/today?key=(key.txt の中身)` を開いて、今のおすすめを教えて」と頼みます。
+PCを閉じたりスリープしたりすると使えなくなります。
 
 ## 手元で動かす
 

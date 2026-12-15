@@ -149,53 +149,143 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
+PROTOCOL_VERSION = "2026-12-15.1"
+
+# 判定の基準(期待値ベース)
+EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
+MODEL_EV_MIN = 1.25    # モデル単独の確率 × オッズ の下限(市場より明らかに高く見ているときだけ)
+WIN_EDGE_MIN = 0.05    # 単勝: モデルの1着確率 − 市場の1着確率 の下限
+TAN_TOTAL_RANGE = (1.05, 1.45)  # 単勝オッズの逆数の合計(払戻率80%なら約1.25)
+
+
+def validate(race: ManualRace, q: dict) -> tuple[list[str], bool]:
+    """入力の警告と、単勝オッズ(市場)を使ってよいか。"""
+    warn: list[str] = []
+    e = race.entries
+    for b in e:
+        if b.nat_win is not None and not (0 <= b.nat_win <= 10):
+            warn.append(f"{b.boat}号艇の全国勝率 {b.nat_win} が範囲外(0〜10)です")
+        if b.grade and b.grade not in ("A1", "A2", "B1", "B2"):
+            warn.append(f"{b.boat}号艇の級別 {b.grade} が A1/A2/B1/B2 ではありません")
+        if b.avg_st is not None and not (0 <= b.avg_st <= 0.4):
+            warn.append(f"{b.boat}号艇の平均ST {b.avg_st} が範囲外(0〜0.40)です")
+    if all(not b.motor_2 for b in e):
+        warn.append("モーター2連率が全艇0か空欄です(モーター入れ替え直後など)。モーターは使わずに予想しています")
+    if all(not b.boat_2 for b in e) and q.get("boat"):
+        warn.append("ボート2連率が全艇0です。ボートは使わずに予想しています")
+    if race.before:
+        for b, t in race.before.exhibition_time.items():
+            if not (6.0 <= t <= 7.6):
+                warn.append(f"{b}号艇の展示タイム {t} が範囲外(6.00〜7.60)です")
+    market_ok = False
+    if not race.tan:
+        warn.append("単勝オッズ(tan)がないため、単勝は判定しません")
+    elif any(not t for t in race.tan):
+        warn.append("単勝オッズに 0.0 や空欄があります(票が少ない時間帯に出やすい)。"
+                    "締切5分前ごろに読み直してください。今回は単勝を判定しません")
+    else:
+        total = sum(1 / t for t in race.tan)
+        if not (TAN_TOTAL_RANGE[0] <= total <= TAN_TOTAL_RANGE[1]):
+            warn.append(f"単勝オッズの並びが不自然です(逆数の合計 {total:.2f}、ふつうは1.25前後)。"
+                        "艇番との対応や読み取り位置を確認してください。今回は単勝を判定しません")
+        else:
+            market_ok = True
+    return warn, market_ok
+
+
 def run(q: dict, hd: str, now_iso: str) -> dict:
     race = parse_params(q)
+    warnings, market_ok = validate(race, q)
+    if not market_ok:
+        race.tan = None  # 怪しいオッズは確率のブレンドにも使わない
     probs, model_win = blended_probs(race)
+    model_probs, _, model_name = predict(race.jcd, race.entries, race.before)
     cands = candidates(probs)
-    odds = parse_odds(q.get("odds"))
-    if odds and race.tan:  # 単勝は最初に読んだ単勝オッズを使う
-        for b, t in enumerate(race.tan, start=1):
-            if t:
-                odds.setdefault(("win", str(b)), t)
-    res = {
-        "hd": hd, "jcd": race.jcd, "venue": VENUES[race.jcd], "rno": race.rno, "deadline": race.deadline,
-        "exhibition_ready": race.before is not None,
-        "market_used": bool(race.tan),
-        "win_prob": {b: round(p, 3) for b, p in probs.win.items()},
-        "model_win_prob": {b: round(p, 3) for b, p in model_win.items()},
-        "candidates": cands,
-    }
-    if not odds:
-        res["decision"] = "オッズ待ち"
-        res["next"] = ("candidates の買い目について、公式サイトのオッズページで実際のオッズを読み、"
-                       "同じURLに odds=2t:1-2:5.4,2f:1=2:3.1,3f:1=2=4:12.0 の形で付けて開き直してください。")
-        if not race.before:
-            res["next"] = "展示航走の後に、展示タイム(ex)と進入コース(course)を入れて開き直してください。" + res["next"]
-        return res
+    odds = {}
+    for k, v in parse_odds(q.get("odds")).items():
+        if v < 1.0:
+            warnings.append(f"{KIND_LABEL[k[0]]} {k[1]} のオッズ {v} は1.0未満なので使いません")
+        else:
+            odds[k] = v
+    market_win = {}
+    if market_ok:
+        inv = {i + 1: 1 / t for i, t in enumerate(race.tan)}
+        tot = sum(inv.values())
+        market_win = {b: v / tot for b, v in inv.items()}
 
+    # 単勝は全艇を評価(オッズは tan をそのまま使う)
+    win_eval = []
+    for b in sorted(probs.win):
+        row = {"boat": b, "prob": round(probs.win[b], 4), "model_prob": round(model_win[b], 4)}
+        if market_ok:
+            t = race.tan[b - 1]
+            row.update(odds=t, market_prob=round(market_win[b], 4), ev=round(probs.win[b] * t, 3),
+                       model_ev=round(model_win[b] * t, 3))
+        win_eval.append(row)
+
+    model_tables = {"exacta": model_probs.exacta(), "quinella": model_probs.quinella(), "trio": model_probs.trio()}
     picks = []
+    reasons = []
+    if race.before and market_ok:
+        for r in win_eval:
+            ok = r["ev"] >= EV_MIN and r["model_ev"] >= MODEL_EV_MIN and \
+                r["model_prob"] - r["market_prob"] >= WIN_EDGE_MIN and r["odds"] <= MAX_ODDS
+            if ok:
+                picks.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(r["boat"]),
+                              "prob": r["prob"], "odds": r["odds"], "ev": r["ev"], "model_ev": r["model_ev"],
+                              "stake": UNIT})
     for c in cands:
+        if c["kind"] == "win":
+            continue
+        nums = tuple(int(x) for x in re.split(r"[-=]", c["combo"]))
+        mp = model_tables[c["kind"]].get(nums if c["kind"] == "exacta" else tuple(sorted(nums)), 0.0)
+        c["model_prob"] = round(mp, 4)
+        c["need_odds"] = round(max(EV_MIN / c["prob"], MODEL_EV_MIN / mp if mp else 999), 1)
         o = odds.get((c["kind"], c["combo"]))
         if o is None:
             continue
-        ev = c["prob"] * o
-        c.update(odds=o, ev=round(ev, 3))
-        if ev >= MIN_EV and o <= MAX_ODDS:
+        c.update(odds=o, ev=round(c["prob"] * o, 3), model_ev=round(mp * o, 3))
+        if race.before and c["ev"] >= EV_MIN and c["model_ev"] >= MODEL_EV_MIN and o <= MAX_ODDS:
             picks.append({**c, "stake": UNIT})
     picks.sort(key=lambda p: -p["ev"])
     picks = picks[:MAX_BETS_PER_RACE]
+
+    res = {
+        "protocol_version": PROTOCOL_VERSION, "model": model_name,
+        "hd": hd, "jcd": race.jcd, "venue": VENUES[race.jcd], "rno": race.rno, "deadline": race.deadline,
+        "inputs": {k: q.get(k) for k in ("grade", "win", "win2", "local", "motor", "boat", "st", "f",
+                                         "ex", "course", "wind", "wave", "tan", "odds") if q.get(k)},
+        "warnings": warnings,
+        "exhibition_ready": race.before is not None, "market_used": market_ok,
+        "win_prob": {b: round(p, 3) for b, p in probs.win.items()},
+        "model_win_prob": {b: round(p, 3) for b, p in model_win.items()},
+        "market_win_prob": {b: round(p, 3) for b, p in market_win.items()},
+        "win_eval": win_eval,
+        "candidates": [c for c in cands if c["kind"] != "win"],
+        "rule": f"確率×オッズ≥{EV_MIN} かつ モデル単独の確率×オッズ≥{MODEL_EV_MIN}"
+                f"(単勝はさらにモデル確率−市場確率≥{WIN_EDGE_MIN})",
+    }
     spent = store.spent_on(hd, exclude=[(race.jcd, race.rno)])
     cost = UNIT * len(picks)
+    final = bool(odds) or q.get("final") == "1"
     if not race.before:
         decision, picks = "見送り(展示航走の前)", []
+        res["next"] = "展示航走の後に、展示タイム(ex)と進入コース(course)を入れて開き直してください。"
+    elif not final:
+        decision = "オッズ待ち"
+        res["next"] = ("candidates の買い目について公式のオッズページで実際のオッズを読み、"
+                       "同じURLに odds=2t:1-2:5.4,2f:1=2:3.1,3f:1=2=4:12.0 の形で付けて開き直してください"
+                       "(単勝だけで判定するなら final=1 を付けて開き直す)。単勝オッズは締切5分前ごろの値を使ってください。")
+        picks_preview = picks
+        picks = []
+        res["win_picks_preview"] = [p for p in picks_preview if p["kind"] == "win"]
     elif not picks:
         decision = "見送り"
     elif spent + cost > DAILY_BUDGET:
         decision, picks = f"予算オーバーで見送り(今日はすでに{spent}円)", []
     else:
         decision = "買う"
-    if race.deadline:
+    if final and race.deadline:
         store.save_picks(hd, race.jcd, race.rno, race.deadline,
                          [{"kind": p["kind"], "combo": p["combo"], "stake": p["stake"], "odds": p["odds"],
                            "prob": p["prob"], "ev": p["ev"]} for p in picks], now_iso)
@@ -203,7 +293,13 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
                daily_budget=DAILY_BUDGET)
     res["summary"] = (f"{res['venue']}{race.rno}R: " + ("、".join(
         f"{p['label']} {p['combo']} {p['stake']}円(オッズ{p['odds']}, 期待値{p['ev']:.2f})" for p in picks)
-        if decision == "買う" else decision))
+        if decision == "買う" else decision) + (f"(警告{len(warnings)}件)" if warnings else ""))
+    store.log_prediction({
+        "created_at": now_iso, "hd": hd, "jcd": race.jcd, "rno": race.rno, "deadline": race.deadline,
+        "source": "muse", "model": model_name, "inputs": res["inputs"], "win_prob": res["win_prob"],
+        "model_win_prob": res["model_win_prob"],
+        "odds": {"tan": race.tan, "combos": {f"{k[0]}:{k[1]}": v for k, v in odds.items()}},
+        "decision": decision, "picks": picks, "warnings": warnings})
     return res
 
 
@@ -223,7 +319,12 @@ def settle(q: dict) -> dict:
         nums = [int(x) for x in re.split(r"[-=]", m.group(1))]
         key = tuple(nums) if kind in ("2連単", "単勝") else tuple(sorted(nums))
         payouts[kind] = {key: int(m.group(2))}
-    if not (re.fullmatch(r"\d{8}", hd) and jcd in VENUES and rno and payouts):
-        raise InputError("hd(日付8桁)・jcd・rno と、t2/f2/f3 のどれかが必要です")
+    order = [int(x) for x in re.findall(r"[1-6]", q.get("order") or "")]
+    if not order:
+        first = next(iter(payouts.get("単勝") or payouts.get("2連単") or {}), None)
+        order = [first[0]] if first else []
+    if not (re.fullmatch(r"\d{8}", hd) and jcd in VENUES and rno and (payouts or order)):
+        raise InputError("hd(日付8桁)・jcd・rno と、order(着順)か t1/t2/f2/f3 のどれかが必要です")
     store.settle(hd, jcd, rno, payouts)
+    store.save_result(hd, jcd, rno, order, payouts)
     return {"settled": f"{hd} {VENUES[jcd]}{rno}R", **store.stats()}

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>答え合わせ</title>
+<style>body{font-family:system-ui,"Hiragino Sans","Noto Sans JP",sans-serif;max-width:680px;margin:0 auto;padding:16px;line-height:1.7}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;padding:4px 6px;text-align:right}th:first-child,td:first-child{text-align:left}</style></head>
+<body>
+<h1>答え合わせ</h1>
+<p>記録したレース: {{ s.races_logged }}(結果あり {{ s.races_with_result }})/ 保存先: {{ s.storage }}</p>
+<h2>1着確率の当たり具合</h2>
+<table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th><th>単勝の回収率</th></tr>
+{% for c in s.calibration %}<tr><td>{{ c.band }}</td><td>{{ c.n }}</td><td>{{ (c.predicted*100)|round(1) }}%</td><td>{{ (c.actual*100)|round(1) }}%</td><td>{{ ((c.tan_roi or 0)*100)|round(0) }}%</td></tr>{% endfor %}
+</table>
+<h2>「買う」にした買い目の成績</h2>
+<p>{{ s.picks.bets }}点 / 的中 {{ s.picks.hits }} / 投資 {{ s.picks.total_stake }}円 / 払戻 {{ s.picks.total_payout }}円
+{% if s.picks.roi %}(回収率 {{ (s.picks.roi*100)|round(1) }}%){% endif %}</p>
+<p style="color:#6b7280;font-size:.85rem">{{ s.note }} 結果は /api/m/result で記録したものを使います。</p>
+</body></html>

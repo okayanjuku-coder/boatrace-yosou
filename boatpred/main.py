@@ -192,4 +192,21 @@ def api_manual_result(request: Request):
 def muse_help(request: Request):
     """Muse などのエージェントに渡す手順。"""
     base = str(request.base_url).rstrip("/").replace("http://", "https://")
-    return templates.TemplateResponse(request, "muse.html", {"base": base})
+    return templates.TemplateResponse(request, "muse.html", {
+        "base": base, "version": manual.PROTOCOL_VERSION, "ev_min": manual.EV_MIN,
+        "model_ev_min": manual.MODEL_EV_MIN, "edge": f"{int(manual.WIN_EDGE_MIN * 100)}ポイント"})
+
+
+# ---------------------------------------------------------------- 答え合わせ
+from . import stats  # noqa: E402
+
+
+@app.get("/api/report", dependencies=[Depends(check_key)])
+def api_report():
+    """記録した予想と結果の答え合わせ(確率の帯ごとの的中率と回収率)。"""
+    return stats.report()
+
+
+@app.get("/stats", response_class=HTMLResponse, dependencies=[Depends(check_key)])
+def page_report(request: Request):
+    return templates.TemplateResponse(request, "stats.html", {"s": stats.report()})

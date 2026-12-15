@@ -30,7 +30,8 @@ def test_two_steps_and_settle():
     assert all(p["ev"] >= 1.15 for p in r2["picks"])
     # 低いオッズなら見送り
     low = ",".join(f"{x['code']}:{x['combo']}:1.1" for x in r1["candidates"])
-    assert c.get(Q + "&odds=" + low).json()["decision"] == "見送り"
+    r_low = c.get(Q + "&odds=" + low).json()
+    assert all(p["kind"] == "win" for p in r_low["picks"])  # 組み合わせは安ければ買わない
     # 結果を記録
     c.get(Q + "&odds=" + odds)
     p = r2["picks"][0]
@@ -47,3 +48,24 @@ def test_input_errors_and_pages():
     assert "エージェント向け" in c.get("/muse").text
     no_ex = c.get(Q.replace("&ex=6.75,6.80,6.82,6.74,6.85,6.79", "")).json()
     assert "展示" in no_ex["next"]
+
+
+def test_warnings_logging_and_report(monkeypatch):
+    c = TestClient(app)
+    bad = c.get(Q.replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=1.0,0.0,12.0,5.2,25.0,15.0")
+                .replace("motor=38.5,30.2,28.1,45.0,33.3,29.9", "motor=0,0,0,0,0,0")).json()
+    assert not bad["market_used"]
+    assert any("0.0" in w for w in bad["warnings"]) and any("モーター" in w for w in bad["warnings"])
+    assert bad["inputs"]["tan"].startswith("1.0")
+    ok = c.get(Q.replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=1.6,5.0,9.0,4.5,20.0,12.0") + "&final=1").json()
+    assert ok["market_used"] and len(ok["win_eval"]) == 6
+    # 本命でもオッズが安すぎれば単勝は買わない
+    assert all(not (p["kind"] == "win" and p["ev"] < 1.10) for p in ok["picks"])
+    assert len(store.latest_predictions()) == 1
+    # 結果を入れると答え合わせに出る
+    c.get("/api/m/result?hd=20261215&jcd=24&rno=12&order=1-2-3-4-5-6&t1=1:160")
+    rep = c.get("/api/report").json()
+    assert rep["races_with_result"] == 1 and sum(b["n"] for b in rep["calibration"]) == 6
+    assert "答え合わせ" in c.get("/stats").text
+    assert "{{" not in c.get("/muse").text
+

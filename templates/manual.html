@@ -12,12 +12,17 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 {% else %}
 <h1>{{ r.venue }} {{ r.rno }}R {% if r.deadline %}(締切 {{ r.deadline }}){% endif %}</h1>
 <p class="big">判定: {{ r.decision }}</p>
+{% if r.warnings %}<div style="background:#fef3c7;padding:8px 12px;border-radius:8px"><b>警告</b><ul>{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
 {% if r.summary %}<p class="big">{{ r.summary }}</p>{% endif %}
 {% if r.next %}<p><b>次にすること:</b> {{ r.next }}</p>{% endif %}
 <h2>1着確率</h2>
 <table><tr><th>艇</th><th>1着確率</th><th>モデルだけの1着確率</th></tr>
 {% for b, p in r.win_prob.items() %}<tr><td>{{ b }}号艇</td><td>{{ (p*100)|round(1) }}%</td><td>{{ (r.model_win_prob[b]*100)|round(1) }}%</td></tr>{% endfor %}
 </table>
+{% if r.market_used %}<h2>単勝の判定</h2>
+<table><tr><th>艇</th><th>オッズ</th><th>市場の確率</th><th>モデル</th><th>期待値</th></tr>
+{% for w in r.win_eval %}<tr><td>{{ w.boat }}</td><td>{{ w.odds }}</td><td>{{ (w.market_prob*100)|round(1) }}%</td><td>{{ (w.model_prob*100)|round(1) }}%</td><td>{{ w.ev }}</td></tr>{% endfor %}
+</table>{% endif %}
 <h2>買い目の候補</h2>
 <table><tr><th>買い目</th><th>オッズのコード</th><th>的中確率</th><th>必要オッズ</th><th>実際のオッズ</th><th>期待値</th></tr>
 {% for c in r.candidates %}<tr><td>{{ c.label }} {{ c.combo }}</td><td>{{ c.code }}:{{ c.combo }}</td><td>{{ (c.prob*100)|round(1) }}%</td>
@@ -25,6 +30,9 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 </table>
 {% if r.picks %}<h2>買う買い目</h2><ul>{% for p in r.picks %}<li>{{ p.label }} {{ p.combo }} … {{ p.stake }}円(オッズ{{ p.odds }}, 期待値{{ "%.2f"|format(p.ev) }})</li>{% endfor %}</ul>
 <p>今日の合計: {{ r.spent_today }}円 / {{ r.daily_budget }}円</p>{% endif %}
+<p style="font-size:.85rem">判定の基準: {{ r.rule }}</p>
+<details><summary>受け取った入力</summary><ul>{% for k, v in r.inputs.items() %}<li>{{ k }} = {{ v }}</li>{% endfor %}</ul></details>
+<p style="font-size:.85rem">版: {{ r.protocol_version }} / モデル: {{ r.model }}</p>
 <p style="color:#6b7280;font-size:.85rem">舟券は売上の約25%が控除され、平均の払戻率は約75%です。この予想は損を減らすための目安で、儲けを保証しません。</p>
 {% endif %}
 </body></html>

@@ -12,6 +12,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 {% else %}
 <h1>{{ r.venue }} {{ r.rno }}R {% if r.deadline %}(締切 {{ r.deadline }}){% endif %}</h1>
 <p class="big">判定: {{ r.decision }}</p>
+<p>モデルの1号艇の1着確率: {{ (r.boat1_model_prob*100)|round(1) }}%({% if r.upset_target %}荒れ狙いの対象{% else %}対象外{% endif %})</p>
 {% if r.warnings %}<div style="background:#fef3c7;padding:8px 12px;border-radius:8px"><b>警告</b><ul>{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
 {% if r.summary %}<p class="big">{{ r.summary }}</p>{% endif %}
 {% if r.next %}<p><b>次にすること:</b> {{ r.next }}</p>{% endif %}
@@ -28,7 +29,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 {% for c in r.candidates %}<tr><td>{{ c.label }} {{ c.combo }}</td><td>{{ c.code }}:{{ c.combo }}</td><td>{{ (c.prob*100)|round(1) }}%</td>
 <td>{{ c.need_odds }}倍以上</td><td>{{ c.odds or '-' }}</td><td>{{ c.ev or '-' }}</td></tr>{% endfor %}
 </table>
-{% if r.picks %}<h2>買う買い目</h2><ul>{% for p in r.picks %}<li>{{ p.label }} {{ p.combo }} … {{ p.stake }}円(オッズ{{ p.odds }}, 期待値{{ "%.2f"|format(p.ev) }})</li>{% endfor %}</ul>
+{% if r.picks %}<h2>買う買い目</h2><ul>{% for p in r.picks %}<li>{{ p.label }} {{ p.combo }} … {{ p.stake }}円{% if p.odds %}(オッズ{{ p.odds }}{% if p.ev %}, 期待値{{ "%.2f"|format(p.ev) }}{% endif %}){% endif %}{% if p.rule %} [{{ p.rule }}]{% endif %}</li>{% endfor %}</ul>
 <p>今日の合計: {{ r.spent_today }}円 / {{ r.daily_budget }}円</p>{% endif %}
 <p style="font-size:.85rem">判定の基準: {{ r.rule }}</p>
 <details><summary>受け取った入力</summary><ul>{% for k, v in r.inputs.items() %}<li>{{ k }} = {{ v }}</li>{% endfor %}</ul></details>

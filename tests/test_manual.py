@@ -18,26 +18,30 @@ def tmpdb(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "now_jst", lambda: datetime(2026, 12, 15, 20, 20, tzinfo=service.JST))
 
 
-def test_two_steps_and_settle():
+# 1号艇が弱いレース(荒れ狙いの対象)
+WEAK = (Q.replace("grade=A1,A2,B1,A1,B1,A2", "grade=B2,A1,A1,A2,B1,A2")
+         .replace("win=7.1,5.8,4.9,6.5,4.2,5.5", "win=3.1,7.5,7.0,6.5,4.2,5.5")
+         .replace("ex=6.75,6.80,6.82,6.74,6.85,6.79", "ex=6.95,6.70,6.72,6.74,6.85,6.79")
+         .replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=9.0,2.4,3.5,6.0,30.0,14.0"))
+
+
+def test_strong_boat1_is_skipped_and_weak_is_bought():
     c = TestClient(app)
-    r1 = c.get(Q).json()
-    assert r1["decision"] == "オッズ待ち" and r1["candidates"]
-    assert abs(sum(r1["win_prob"].values()) - 1) < 0.01
-    # 候補すべてに高いオッズを付ければ買いになる(最大3点)
-    odds = ",".join(f"{x['code']}:{x['combo']}:{x['need_odds'] + 5}" for x in r1["candidates"])
-    r2 = c.get(Q + "&odds=" + odds).json()
-    assert r2["decision"] == "買う" and 1 <= len(r2["picks"]) <= 3
-    assert all(p["ev"] >= 1.15 for p in r2["picks"])
-    # 低いオッズなら見送り
-    low = ",".join(f"{x['code']}:{x['combo']}:1.1" for x in r1["candidates"])
-    r_low = c.get(Q + "&odds=" + low).json()
-    assert all(p["kind"] == "win" for p in r_low["picks"])  # 組み合わせは安ければ買わない
+    strong = c.get(Q).json()
+    assert not strong["upset_target"] and not any(p.get("rule") for p in strong["picks"])
+    early = c.get(Q.replace("&ex=6.75,6.80,6.82,6.74,6.85,6.79", "")).json()
+    assert "対象外" in early["decision"]
+    r = c.get(WEAK).json()
+    assert r["upset_target"] and r["decision"] == "買う", r
+    kinds = [p["kind"] for p in r["picks"]]
+    assert kinds.count("win") == 1 and kinds.count("exacta") == 2
+    assert all("1" not in p["combo"].split("-") for p in r["picks"] if p["kind"] == "exacta")
+    assert r["spent_today"] == 300
     # 結果を記録
-    c.get(Q + "&odds=" + odds)
-    p = r2["picks"][0]
-    code = {"win": "t1", "exacta": "t2", "quinella": "f2", "trio": "f3"}[p["kind"]]
-    s = c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&{code}={p['combo']}:500").json()
+    p = r["picks"][0]
+    s = c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&order={p['combo']}-1-2&t1={p['combo']}:500").json()
     assert s["hits"] == 1 and s["total_payout"] == 500
+    assert "荒れ狙い" in c.get(WEAK.replace("/api/m", "/m")).text
 
 
 def test_input_errors_and_pages():
@@ -46,7 +50,7 @@ def test_input_errors_and_pages():
     assert "1〜6を1回ずつ" in c.get(Q.replace("course=1,2,3,4,5,6", "course=1,1,3,4,5,6")).json()["error"]
     assert "必要オッズ" in c.get(Q.replace("/api/m", "/m")).text
     assert "エージェント向け" in c.get("/muse").text
-    no_ex = c.get(Q.replace("&ex=6.75,6.80,6.82,6.74,6.85,6.79", "")).json()
+    no_ex = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "")).json()
     assert "展示" in no_ex["next"]
 
 
@@ -57,7 +61,7 @@ def test_warnings_logging_and_report(monkeypatch):
     assert not bad["market_used"]
     assert any("0.0" in w for w in bad["warnings"]) and any("モーター" in w for w in bad["warnings"])
     assert bad["inputs"]["tan"].startswith("1.0")
-    ok = c.get(Q.replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=1.6,5.0,9.0,4.5,20.0,12.0") + "&final=1").json()
+    ok = c.get(Q.replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=1.6,5.0,9.0,4.5,20.0,12.0")).json()
     assert ok["market_used"] and len(ok["win_eval"]) == 6
     # 本命でもオッズが安すぎれば単勝は買わない
     assert all(not (p["kind"] == "win" and p["ev"] < 1.10) for p in ok["picks"])

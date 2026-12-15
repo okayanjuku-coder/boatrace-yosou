@@ -149,13 +149,19 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-15.1"
+PROTOCOL_VERSION = "2026-12-15.2"
 
 # 判定の基準(期待値ベース)
 EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
 MODEL_EV_MIN = 1.25    # モデル単独の確率 × オッズ の下限(市場より明らかに高く見ているときだけ)
 WIN_EDGE_MIN = 0.05    # 単勝: モデルの1着確率 − 市場の1着確率 の下限
-TAN_TOTAL_RANGE = (1.05, 1.45)  # 単勝オッズの逆数の合計(払戻率80%なら約1.25)
+TAN_TOTAL_RANGE = (1.05, 1.45)
+
+# 荒れ狙い: モデルが1号艇の1着を低く見るレースだけ、配当の高い買い目を買う。
+# 過去データ(2025年で決め、2026年で検証)で回収率が100%を超えた買い方(docs/upset.md)。
+UPSET_TH = 0.25        # モデルの1号艇の1着確率がこれ未満のレースが対象
+UPSET_SKIP_EARLY = 0.40  # 展示前の時点でこれ以上なら、対象外の見込みなので読み進めなくてよい
+UPSET_EXACTA = 2       # 1号艇を含まない2連単を上位から何点  # 単勝オッズの逆数の合計(払戻率80%なら約1.25)
 
 
 def validate(race: ManualRace, q: dict) -> tuple[list[str], bool]:
@@ -247,7 +253,22 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         c.update(odds=o, ev=round(c["prob"] * o, 3), model_ev=round(mp * o, 3))
         if race.before and c["ev"] >= EV_MIN and c["model_ev"] >= MODEL_EV_MIN and o <= MAX_ODDS:
             picks.append({**c, "stake": UNIT})
-    picks.sort(key=lambda p: -p["ev"])
+    upset = model_win[1] < UPSET_TH
+    if race.before and upset:
+        have = {(p["kind"], p["combo"]) for p in picks}
+        top = max(model_win, key=model_win.get)
+        tan_o = race.tan[top - 1] if market_ok else None
+        up = [{"kind": "win", "code": "1t", "label": "単勝", "combo": str(top), "prob": round(probs.win[top], 4),
+               "model_prob": round(model_win[top], 4), "odds": tan_o,
+               "ev": round(probs.win[top] * tan_o, 3) if tan_o else None, "stake": UNIT, "rule": "荒れ狙い"}]
+        ex = sorted(((k, v) for k, v in model_tables["exacta"].items() if 1 not in k), key=lambda kv: -kv[1])
+        for (a, b), mp in ex[:UPSET_EXACTA]:
+            combo = f"{a}-{b}"
+            o = odds.get(("exacta", combo))
+            up.append({"kind": "exacta", "code": "2t", "label": "2連単", "combo": combo, "prob": round(mp, 4),
+                       "model_prob": round(mp, 4), "odds": o, "ev": round(mp * o, 3) if o else None,
+                       "stake": UNIT, "rule": "荒れ狙い"})
+        picks = [p for p in up if (p["kind"], p["combo"]) not in have] + picks
     picks = picks[:MAX_BETS_PER_RACE]
 
     res = {
@@ -262,23 +283,23 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         "market_win_prob": {b: round(p, 3) for b, p in market_win.items()},
         "win_eval": win_eval,
         "candidates": [c for c in cands if c["kind"] != "win"],
-        "rule": f"確率×オッズ≥{EV_MIN} かつ モデル単独の確率×オッズ≥{MODEL_EV_MIN}"
-                f"(単勝はさらにモデル確率−市場確率≥{WIN_EDGE_MIN})",
+        "upset_target": upset, "boat1_model_prob": round(model_win[1], 3),
+        "rule": f"荒れ狙い: モデルの1号艇の1着確率が{int(UPSET_TH * 100)}%未満のレースだけ、モデル1番手の単勝と"
+                f"1号艇抜きの2連単上位{UPSET_EXACTA}点を買う。ほかに、確率×オッズ≥{EV_MIN}"
+                f"かつモデル単独≥{MODEL_EV_MIN}(単勝はモデル確率−市場確率≥{WIN_EDGE_MIN})の買い目も買う",
     }
     spent = store.spent_on(hd, exclude=[(race.jcd, race.rno)])
     cost = UNIT * len(picks)
-    final = bool(odds) or q.get("final") == "1"
+    final = race.before is not None
     if not race.before:
-        decision, picks = "見送り(展示航走の前)", []
-        res["next"] = "展示航走の後に、展示タイム(ex)と進入コース(course)を入れて開き直してください。"
-    elif not final:
-        decision = "オッズ待ち"
-        res["next"] = ("candidates の買い目について公式のオッズページで実際のオッズを読み、"
-                       "同じURLに odds=2t:1-2:5.4,2f:1=2:3.1,3f:1=2=4:12.0 の形で付けて開き直してください"
-                       "(単勝だけで判定するなら final=1 を付けて開き直す)。単勝オッズは締切5分前ごろの値を使ってください。")
-        picks_preview = picks
         picks = []
-        res["win_picks_preview"] = [p for p in picks_preview if p["kind"] == "win"]
+        if model_win[1] >= UPSET_SKIP_EARLY:
+            decision = "見送り(1号艇が強く、荒れ狙いの対象外の見込み)"
+            res["next"] = "このレースは展示を待たずに飛ばしてかまいません。次のレースへ。"
+        else:
+            decision = "展示待ち(荒れ狙いの対象になるかもしれない)"
+            res["next"] = ("展示航走の後に、展示タイム(ex)・進入コース(course)・単勝オッズ(tan、締切5分前ごろ)を"
+                           "入れて開き直してください。")
     elif not picks:
         decision = "見送り"
     elif spent + cost > DAILY_BUDGET:
@@ -292,7 +313,8 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
     res.update(decision=decision, picks=picks, spent_today=spent + (cost if decision == "買う" else 0),
                daily_budget=DAILY_BUDGET)
     res["summary"] = (f"{res['venue']}{race.rno}R: " + ("、".join(
-        f"{p['label']} {p['combo']} {p['stake']}円(オッズ{p['odds']}, 期待値{p['ev']:.2f})" for p in picks)
+        f"{p['label']} {p['combo']} {p['stake']}円" + (f"(オッズ{p['odds']})" if p.get("odds") else "")
+        for p in picks)
         if decision == "買う" else decision) + (f"(警告{len(warnings)}件)" if warnings else ""))
     store.log_prediction({
         "created_at": now_iso, "hd": hd, "jcd": race.jcd, "rno": race.rno, "deadline": race.deadline,

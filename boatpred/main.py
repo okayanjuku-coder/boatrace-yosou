@@ -194,7 +194,8 @@ def muse_help(request: Request):
     base = str(request.base_url).rstrip("/").replace("http://", "https://")
     return templates.TemplateResponse(request, "muse.html", {
         "base": base, "version": manual.PROTOCOL_VERSION, "ev_min": manual.EV_MIN,
-        "model_ev_min": manual.MODEL_EV_MIN, "edge": f"{int(manual.WIN_EDGE_MIN * 100)}ポイント"})
+        "model_ev_min": manual.MODEL_EV_MIN,
+        "upset_th": f"{int(manual.UPSET_TH * 100)}%", "edge": f"{int(manual.WIN_EDGE_MIN * 100)}ポイント"})
 
 
 # ---------------------------------------------------------------- 答え合わせ

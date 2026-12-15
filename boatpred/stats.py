@@ -26,6 +26,8 @@ def report() -> dict:
                     won = int(b) == winner
                     hit += won
                     # この帯の艇を毎回100円単勝で買っていたら(実際の払戻で計算)
+                    if not pay:
+                        continue  # 単勝の払戻を記録していないレースは回収率に数えない
                     tan_bet += 100
                     if won:
                         tan_ret += int(pay.get(str(winner), 0))

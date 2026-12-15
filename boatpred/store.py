@@ -140,6 +140,9 @@ def log_prediction(row: dict) -> None:
 def save_result(hd: str, jcd: str, rno: int, finish: list[int], payouts: dict) -> None:
     pay = {k: {"-".join(map(str, c)): y for c, y in v.items()} for k, v in payouts.items()}
     with _lock, _db() as (c, pg):
+        old = c.execute(_q("SELECT payouts FROM results WHERE hd=? AND jcd=? AND rno=?", pg), (hd, jcd, rno)).fetchone()
+        if old and old[0]:
+            pay = {**json.loads(old[0]), **pay}  # 着順だけを送り直しても、前に入れた払戻は消さない
         c.execute(_q("DELETE FROM results WHERE hd=? AND jcd=? AND rno=?", pg), (hd, jcd, rno))
         c.execute(_q("INSERT INTO results VALUES (?,?,?,?,?)", pg),
                   (hd, jcd, rno, json.dumps(finish), json.dumps(pay, ensure_ascii=False)))
@@ -166,4 +169,17 @@ def latest_predictions() -> list[dict]:
                     "model_win_prob": json.loads(mwp or "{}"), "odds": json.loads(odds or "null"),
                     "decision": dec, "picks": json.loads(picks or "[]"), "created_at": at,
                     "finish": json.loads(fin) if fin else None, "payouts": json.loads(pay) if pay else None})
+    return out
+
+
+def recent_predictions(limit: int = 50) -> list[dict]:
+    cols = ["id", "created_at", "hd", "jcd", "rno", "deadline", "model", "inputs", "win_prob", "model_win_prob",
+            "odds", "decision", "picks", "warnings"]
+    rows = query(f"SELECT {', '.join(cols)} FROM predictions ORDER BY id DESC LIMIT ?", (limit,))
+    out = []
+    for r in rows:
+        d = dict(zip(cols, r))
+        for k in ("inputs", "win_prob", "model_win_prob", "odds", "picks", "warnings"):
+            d[k] = json.loads(d[k] or "null")
+        out.append(d)
     return out

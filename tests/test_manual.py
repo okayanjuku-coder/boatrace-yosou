@@ -22,7 +22,7 @@ def tmpdb(monkeypatch, tmp_path):
 WEAK = (Q.replace("grade=A1,A2,B1,A1,B1,A2", "grade=B2,A1,A1,A2,B1,A2")
          .replace("win=7.1,5.8,4.9,6.5,4.2,5.5", "win=3.1,7.5,7.0,6.5,4.2,5.5")
          .replace("ex=6.75,6.80,6.82,6.74,6.85,6.79", "ex=6.95,6.70,6.72,6.74,6.85,6.79")
-         .replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=9.0,2.4,3.5,6.0,30.0,14.0"))
+         .replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=6.0,3.0,3.5,6.0,30.0,14.0"))
 
 
 def test_strong_boat1_is_skipped_and_weak_is_bought():
@@ -40,7 +40,9 @@ def test_strong_boat1_is_skipped_and_weak_is_bought():
     # 結果を記録
     p = r["picks"][0]
     s = c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&order={p['combo']}-1-2&t1={p['combo']}:500").json()
-    assert s["hits"] == 1 and s["total_payout"] == 500
+    assert s["hits"] == 1 and s["total_payout"] == 500 and not s["already_settled"]
+    s2 = c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&order={p['combo']}-1-2").json()
+    assert s2["already_settled"] and s2["total_payout"] == 500 and s2["protocol_version"]
     assert "荒れ狙い" in c.get(WEAK.replace("/api/m", "/m")).text
 
 
@@ -73,3 +75,23 @@ def test_warnings_logging_and_report(monkeypatch):
     assert "答え合わせ" in c.get("/stats").text
     assert "{{" not in c.get("/muse").text
 
+
+
+def test_upset_guards():
+    c = TestClient(app)
+    # 2連単のオッズが安ければ外す
+    r = c.get(WEAK + "&odds=2t:2-3:2.0,2t:3-2:50.0").json()
+    combos = [p["combo"] for p in r["picks"] if p["kind"] == "exacta"]
+    assert "2-3" not in combos and "3-2" in combos and any("2-3" in n for n in r["notes"])
+    assert [p["kind"] for p in r["picks"]][0] == "win"
+    # 市場が1号艇を強く見ていれば、警告して単勝だけ
+    g = c.get(WEAK.replace("tan=6.0,3.0,3.5,6.0,30.0,14.0", "tan=1.6,4.0,6.0,8.0,40.0,25.0")).json()
+    assert any("食い違" in w for w in g["warnings"])
+    assert all(p["kind"] == "win" for p in g["picks"])
+    # 気象の鮮度とオッズの時刻
+    w = c.get(WEAK + "&wx_r=9&odds_at=20:20").json()["warnings"]
+    assert any("9R時点" in x for x in w) and any("20分前" in x for x in w)
+    # 展示前は tan がなくても警告にしない
+    early = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=6.0,3.0,3.5,6.0,30.0,14.0", "")).json()
+    assert not any("tan" in x for x in early["warnings"])
+    assert c.get("/api/log").json()["predictions"]

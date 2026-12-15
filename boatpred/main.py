@@ -211,3 +211,9 @@ def api_report():
 @app.get("/stats", response_class=HTMLResponse, dependencies=[Depends(check_key)])
 def page_report(request: Request):
     return templates.TemplateResponse(request, "stats.html", {"s": stats.report()})
+
+
+@app.get("/api/log", dependencies=[Depends(check_key)])
+def api_log(limit: int = Query(50, ge=1, le=500)):
+    """記録した予想(新しい順)。入力値・確率・判定・警告を見直すため。"""
+    return {"predictions": store.recent_predictions(limit)}

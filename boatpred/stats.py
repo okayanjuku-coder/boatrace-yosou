@@ -33,12 +33,34 @@ def report() -> dict:
             calib.append({"band": f"{int(lo*100)}〜{min(int(hi*100), 100)}%", "n": n,
                           "predicted": round(psum / n, 3), "actual": round(hit / n, 3),
                           "tan_roi": round(tan_ret / tan_bet, 3) if tan_bet else None})
+    # 判定どおりに買っていたら(予算オーバーで記録のみのものも含む)。各レースの最後の判定を使う
+    rule = {"bought": [0, 0, 0, 0], "record_only": [0, 0, 0, 0]}  # レース数, 投資, 払戻, 的中レース
+    kind_ja = {"win": "単勝", "exacta": "2連単", "quinella": "2連複", "trio": "3連複"}
+    for p in done:
+        if not p["picks"] or not p["payouts"]:
+            continue
+        key = "record_only" if p["decision"].startswith("記録のみ") else "bought"
+        r = rule[key]
+        r[0] += 1
+        hit = 0
+        for pk in p["picks"]:
+            r[1] += pk.get("stake", 100)
+            y = int((p["payouts"].get(kind_ja.get(pk["kind"], ""), {}) or {}).get(pk["combo"].replace("=", "-"), 0))
+            r[2] += y * pk.get("stake", 100) // 100
+            hit |= y > 0
+        r[3] += hit
+    tot = [a + b for a, b in zip(rule["bought"], rule["record_only"])]
+
+    def fmt(r):
+        return {"races": r[0], "stake": r[1], "payout": r[2], "hit_races": r[3],
+                "roi": round(r[2] / r[1], 3) if r[1] else None}
     picks = store.stats()
     return {
         "storage": store.backend(),
         "races_logged": len(preds), "races_with_result": len(done),
         "calibration": calib,
         "picks": picks,
+        "rule_result": {"all": fmt(tot), "bought": fmt(rule["bought"]), "record_only": fmt(rule["record_only"])},
         "note": "calibration は各レースの最後の予想で、予想した1着確率の帯ごとに実際に1着になった割合を比べたもの。"
                 "tan_roi はその帯の艇を毎回単勝100円買っていた場合の回収率。件数が少ないうちは当てにならない。",
     }

@@ -95,3 +95,16 @@ def test_upset_guards():
     early = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=6.0,3.0,3.5,6.0,30.0,14.0", "")).json()
     assert not any("tan" in x for x in early["warnings"])
     assert c.get("/api/log").json()["predictions"]
+
+
+def test_over_budget_is_recorded_for_verification(monkeypatch):
+    c = TestClient(app)
+    monkeypatch.setattr(store, "spent_on", lambda hd, exclude=(): 900)
+    r = c.get(WEAK).json()
+    assert r["decision"].startswith("記録のみ") and not r["picks"] and r["paper_picks"]
+    pk = r["paper_picks"][0]
+    c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&order={pk['combo']}-1-3&t1={pk['combo']}:300")
+    rep = c.get("/api/report").json()["rule_result"]
+    assert rep["record_only"]["races"] == 1 and rep["record_only"]["payout"] == 300
+    assert rep["bought"]["races"] == 0
+    assert "記録のみ" in c.get("/stats").text

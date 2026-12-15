@@ -10,7 +10,13 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th><th>単勝の回収率</th></tr>
 {% for c in s.calibration %}<tr><td>{{ c.band }}</td><td>{{ c.n }}</td><td>{{ (c.predicted*100)|round(1) }}%</td><td>{{ (c.actual*100)|round(1) }}%</td><td>{{ ((c.tan_roi or 0)*100)|round(0) }}%</td></tr>{% endfor %}
 </table>
-<h2>「買う」にした買い目の成績</h2>
+<h2>判定どおりに買っていたら(検証用)</h2>
+<p>予算オーバーで「記録のみ」にしたレースも含めた、買い目の判定そのものの成績です。結果を記録したレースだけを数えます。</p>
+<table><tr><th></th><th>レース</th><th>的中レース</th><th>投資</th><th>払戻</th><th>回収率</th></tr>
+{% for k, label in [("all", "合計"), ("bought", "実際に買う判定"), ("record_only", "記録のみ")] %}{% set r = s.rule_result[k] %}
+<tr><td>{{ label }}</td><td>{{ r.races }}</td><td>{{ r.hit_races }}</td><td>{{ r.stake }}円</td><td>{{ r.payout }}円</td><td>{% if r.roi is not none %}{{ (r.roi*100)|round(1) }}%{% else %}-{% endif %}</td></tr>{% endfor %}
+</table>
+<h2>「買う」にした買い目の成績(アプリに買い目として保存した分)</h2>
 <p>{{ s.picks.bets }}点 / 的中 {{ s.picks.hits }} / 投資 {{ s.picks.total_stake }}円 / 払戻 {{ s.picks.total_payout }}円
 {% if s.picks.roi %}(回収率 {{ (s.picks.roi*100)|round(1) }}%){% endif %}</p>
 <p style="color:#6b7280;font-size:.85rem">{{ s.note }} 結果は /api/m/result で記録したものを使います。</p>

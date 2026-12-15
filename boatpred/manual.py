@@ -149,7 +149,7 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-15.3"
+PROTOCOL_VERSION = "2026-12-15.4"
 
 # 判定の基準(期待値ベース)
 EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
@@ -352,7 +352,9 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
     elif not picks:
         decision = "見送り"
     elif spent + cost > DAILY_BUDGET:
-        decision, picks = f"予算オーバーで見送り(今日はすでに{spent}円)", []
+        decision = f"記録のみ(予算オーバーのため購入しない。今日はすでに{spent}円)"
+        res["paper_picks"] = picks
+        picks = []
     else:
         decision = "買う"
     if final and race.deadline:
@@ -370,7 +372,7 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         "source": "muse", "model": model_name, "inputs": res["inputs"], "win_prob": res["win_prob"],
         "model_win_prob": res["model_win_prob"],
         "odds": {"tan": race.tan, "combos": {f"{k[0]}:{k[1]}": v for k, v in odds.items()}},
-        "decision": decision, "picks": picks, "warnings": warnings})
+        "decision": decision, "picks": picks or res.get("paper_picks", []), "warnings": warnings})
     return res
 
 

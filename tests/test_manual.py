@@ -22,7 +22,7 @@ def tmpdb(monkeypatch, tmp_path):
 WEAK = (Q.replace("grade=A1,A2,B1,A1,B1,A2", "grade=B2,A1,A1,A2,B1,A2")
          .replace("win=7.1,5.8,4.9,6.5,4.2,5.5", "win=3.1,7.5,7.0,6.5,4.2,5.5")
          .replace("ex=6.75,6.80,6.82,6.74,6.85,6.79", "ex=6.95,6.70,6.72,6.74,6.85,6.79")
-         .replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=3.5,3.6,3.2,4.5,24.0,11.0"))
+         .replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=3.5,3.9,3.2,4.5,24.0,11.0"))
 
 
 def test_strong_boat1_is_skipped_and_weak_is_bought():
@@ -87,23 +87,23 @@ def test_upset_guards():
     assert "2-3" not in combos and "3-2" in combos and any("2-3" in n for n in r["notes"])
     assert [p["kind"] for p in r["picks"]][0] == "win"
     # 市場が1号艇を強く見ていれば、警告して単勝だけ
-    g = c.get(WEAK.replace("tan=3.5,3.6,3.2,4.5,24.0,11.0", "tan=1.6,4.0,6.0,8.0,40.0,25.0")).json()
+    g = c.get(WEAK.replace("tan=3.5,3.9,3.2,4.5,24.0,11.0", "tan=1.6,4.0,6.0,8.0,40.0,25.0")).json()
     assert any("食い違" in w for w in g["warnings"])
-    assert all(p["kind"] == "win" for p in g["picks"])
+    assert not g["picks"] and (not g.get("paper_picks") or g["decision"].startswith("記録のみ"))
     # 気象の鮮度とオッズの時刻
     r = c.get(WEAK + "&wx_r=9&odds_at=20:20").json()
     assert any("9R時点" in x for x in r["warnings"])
     assert r["decision"].startswith("判定停止") and "20分前" in r["next"] and not r["picks"]
     assert any("9分前" in x for x in c.get(WEAK + "&odds_at=20:31").json()["warnings"])
     # オッズの異常は判定停止
-    for bad in ("1.0,3.6,3.2,4.5,24.0,11.0", "3.5,15.0,15.0,15.0,24.0,11.0", "3.5,3.6,3.2,4.5,24.0,0.0",
-                "3.5,3.6,3.2,欠,24.0,11.0", "9.0,9.5,8.0,9.9,24.0,11.0"):
-        rb = c.get(WEAK.replace("tan=3.5,3.6,3.2,4.5,24.0,11.0", "tan=" + bad)).json()
+    for bad in ("1.0,3.9,3.2,4.5,24.0,11.0", "3.5,15.0,15.0,15.0,24.0,11.0", "3.5,3.9,3.2,4.5,24.0,0.0",
+                "3.5,3.9,3.2,欠,24.0,11.0", "9.0,9.5,8.0,9.9,24.0,11.0"):
+        rb = c.get(WEAK.replace("tan=3.5,3.9,3.2,4.5,24.0,11.0", "tan=" + bad)).json()
         assert rb["decision"].startswith("判定停止") and not rb["picks"], (bad, rb["decision"])
-    nt = c.get(WEAK.replace("&tan=3.5,3.6,3.2,4.5,24.0,11.0", "")).json()
+    nt = c.get(WEAK.replace("&tan=3.5,3.9,3.2,4.5,24.0,11.0", "")).json()
     assert nt["decision"].startswith("判定停止")
     # 展示前は tan がなくても警告にしない
-    early = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=3.5,3.6,3.2,4.5,24.0,11.0", "")).json()
+    early = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=3.5,3.9,3.2,4.5,24.0,11.0", "")).json()
     assert not any("tan" in x for x in early["warnings"])
     assert c.get("/api/log").json()["predictions"]
 

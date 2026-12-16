@@ -149,7 +149,7 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-16.1"
+PROTOCOL_VERSION = "2026-12-16.2"
 
 # 判定の基準(期待値ベース)
 EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
@@ -162,8 +162,9 @@ TAN_TOTAL_RANGE = (1.15, 1.40)  # 単勝の払戻率80%なら逆数の合計は�
 UPSET_TH = 0.25        # モデルの1号艇の1着確率がこれ未満のレースが対象
 UPSET_SKIP_EARLY = 0.40  # 展示前の時点でこれ以上なら、対象外の見込みなので読み進めなくてよい
 UPSET_EXACTA = 2       # 1号艇を含まない2連単を上位から何点
-UPSET_MIN_EV = 1.0     # 荒れ狙いでも、ブレンド確率×オッズがこれ未満の買い目は外す
-GAP_WARN = 0.20        # モデルと市場の1着確率がこれ以上食い違う艇があれば警告し、単勝だけに減らす
+UPSET_MIN_EV = 1.0     # 荒れ狙いの2連単: ブレンド確率×オッズがこれ未満の点は外す
+UPSET_WIN_MIN_EV = 1.10  # 荒れ狙いの単勝: ブレンド確率×オッズがこれ未満なら外す
+GAP_WARN = 0.20        # モデルと市場の1着確率がこれ以上食い違う艇があれば、買わずに記録のみ
 ODDS_EARLY_MIN = 7     # 単勝オッズを締切の何分より前に読んだら警告するか
 ODDS_STALE_MIN = 10    # これより前に読んだオッズでは判定しない
 
@@ -307,7 +308,7 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         far = max(market_win, key=lambda b: abs(model_win[b] - market_win[b]))
         warnings.append(f"モデルと市場の見方が大きく食い違っています({far}号艇: モデル{model_win[far]:.0%}・"
                         f"市場{market_win[far]:.0%})。モデルが見落としている事情があるかもしれないので、"
-                        "荒れ狙いは単勝だけに減らします")
+                        "このレースは買わずに記録のみにします")
     notes = []
     if race.before and upset and not market_ok:
         notes.append("荒れ狙いの対象ですが、単勝オッズ(tan)が使えないため買い目を決められません")
@@ -317,25 +318,24 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         up = []
         tan_o = race.tan[top - 1]
         ev = probs.win[top] * tan_o
-        if ev >= UPSET_MIN_EV:
+        if ev >= UPSET_WIN_MIN_EV:
             up.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(top),
                        "prob": round(probs.win[top], 4), "model_prob": round(model_win[top], 4), "odds": tan_o,
                        "ev": round(ev, 3), "stake": UNIT, "rule": "荒れ狙い"})
         else:
-            notes.append(f"単勝{top}はオッズ{tan_o}で期待値{ev:.2f}(1.0未満)なので外しました")
-        if gap < GAP_WARN:
-            blend_ex = probs.exacta()
-            ex = sorted(((k, v) for k, v in model_tables["exacta"].items() if 1 not in k), key=lambda kv: -kv[1])
-            for (a_, b_), mp in ex[:UPSET_EXACTA]:
-                combo = f"{a_}-{b_}"
-                bp = blend_ex.get((a_, b_), mp)
-                o = odds.get(("exacta", combo))
-                if o is not None and bp * o < UPSET_MIN_EV:
-                    notes.append(f"2連単{combo}はオッズ{o}で期待値{bp * o:.2f}(1.0未満)なので外しました")
-                    continue
-                up.append({"kind": "exacta", "code": "2t", "label": "2連単", "combo": combo, "prob": round(bp, 4),
-                           "model_prob": round(mp, 4), "odds": o, "ev": round(bp * o, 3) if o else None,
-                           "need_odds": round(UPSET_MIN_EV / bp, 1), "stake": UNIT, "rule": "荒れ狙い"})
+            notes.append(f"単勝{top}はオッズ{tan_o}で期待値{ev:.2f}({UPSET_WIN_MIN_EV}未満)なので外しました")
+        blend_ex = probs.exacta()
+        ex = sorted(((k, v) for k, v in model_tables["exacta"].items() if 1 not in k), key=lambda kv: -kv[1])
+        for (a_, b_), mp in ex[:UPSET_EXACTA]:
+            combo = f"{a_}-{b_}"
+            bp = blend_ex.get((a_, b_), mp)
+            o = odds.get(("exacta", combo))
+            if o is not None and bp * o < UPSET_MIN_EV:
+                notes.append(f"2連単{combo}はオッズ{o}で期待値{bp * o:.2f}(1.0未満)なので外しました")
+                continue
+            up.append({"kind": "exacta", "code": "2t", "label": "2連単", "combo": combo, "prob": round(bp, 4),
+                       "model_prob": round(mp, 4), "odds": o, "ev": round(bp * o, 3) if o else None,
+                       "need_odds": round(UPSET_MIN_EV / bp, 1), "stake": UNIT, "rule": "荒れ狙い"})
         picks = [p for p in up if (p["kind"], p["combo"]) not in have] + picks
     order_k = {"win": 0, "exacta": 1, "quinella": 2, "trio": 3}
     picks.sort(key=lambda p: order_k[p["kind"]])
@@ -356,8 +356,8 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         "upset_target": upset, "boat1_model_prob": round(model_win[1], 3), "notes": notes,
         "model_market_gap": round(gap, 3),
         "rule": f"荒れ狙い: モデルの1号艇の1着確率が{int(UPSET_TH * 100)}%未満のレースだけ、モデル1番手の単勝と"
-                f"1号艇抜きの2連単上位{UPSET_EXACTA}点を買う(市場と混ぜた確率×オッズが{UPSET_MIN_EV}未満の点は外す。"
-                f"モデルと市場が{int(GAP_WARN * 100)}ポイント以上食い違うときは単勝だけ)。ほかに、確率×オッズ≥{EV_MIN}"
+                f"1号艇抜きの2連単上位{UPSET_EXACTA}点を買う(市場と混ぜた確率×オッズが単勝は{UPSET_WIN_MIN_EV}、2連単は{UPSET_MIN_EV}未満なら外す。"
+                f"モデルと市場が{int(GAP_WARN * 100)}ポイント以上食い違うときは買わずに記録のみ)。ほかに、確率×オッズ≥{EV_MIN}"
                 f"かつモデル単独≥{MODEL_EV_MIN}(単勝はモデル確率−市場確率≥{WIN_EDGE_MIN})の買い目も買う",
     }
     spent = store.spent_on(hd, exclude=[(race.jcd, race.rno)])
@@ -377,6 +377,10 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         res["next"] = stop
     elif not picks:
         decision = "見送り"
+    elif market_ok and gap >= GAP_WARN:
+        decision = "記録のみ(モデルと市場の食い違いが大きいため購入しない)"
+        res["paper_picks"] = picks
+        picks = []
     elif spent + cost > DAILY_BUDGET:
         decision = f"記録のみ(予算オーバーのため購入しない。今日はすでに{spent}円)"
         res["paper_picks"] = picks

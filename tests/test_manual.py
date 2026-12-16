@@ -8,7 +8,7 @@ from boatpred.main import app
 
 Q = ("/api/m?jcd=24&rno=12&dl=20:40&grade=A1,A2,B1,A1,B1,A2&win=7.1,5.8,4.9,6.5,4.2,5.5"
      "&local=6.8,5.2,0,6.1,4.0,5.0&motor=38.5,30.2,28.1,45.0,33.3,29.9&st=0.15,0.17,0.16,0.14,0.18,0.16"
-     "&f=0,0,0,0,1,0&ex=6.75,6.80,6.82,6.74,6.85,6.79&course=1,2,3,4,5,6&tan=1.8,6.5,12.0,5.2,25.0,15.0")
+     "&f=0,0,0,0,1,0&ex=6.75,6.80,6.82,6.74,6.85,6.79&course=1,2,3,4,5,6&tan=1.5,6.5,9.0,5.2,25.0,15.0")
 
 
 @pytest.fixture(autouse=True)
@@ -22,7 +22,7 @@ def tmpdb(monkeypatch, tmp_path):
 WEAK = (Q.replace("grade=A1,A2,B1,A1,B1,A2", "grade=B2,A1,A1,A2,B1,A2")
          .replace("win=7.1,5.8,4.9,6.5,4.2,5.5", "win=3.1,7.5,7.0,6.5,4.2,5.5")
          .replace("ex=6.75,6.80,6.82,6.74,6.85,6.79", "ex=6.95,6.70,6.72,6.74,6.85,6.79")
-         .replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=6.0,3.0,3.5,6.0,30.0,14.0"))
+         .replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=3.5,3.6,3.2,4.5,24.0,11.0"))
 
 
 def test_strong_boat1_is_skipped_and_weak_is_bought():
@@ -58,12 +58,12 @@ def test_input_errors_and_pages():
 
 def test_warnings_logging_and_report(monkeypatch):
     c = TestClient(app)
-    bad = c.get(Q.replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=1.0,0.0,12.0,5.2,25.0,15.0")
+    bad = c.get(Q.replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=1.0,0.0,12.0,5.2,25.0,15.0")
                 .replace("motor=38.5,30.2,28.1,45.0,33.3,29.9", "motor=0,0,0,0,0,0")).json()
     assert not bad["market_used"]
     assert any("0.0" in w for w in bad["warnings"]) and any("モーター" in w for w in bad["warnings"])
     assert bad["inputs"]["tan"].startswith("1.0")
-    ok = c.get(Q.replace("tan=1.8,6.5,12.0,5.2,25.0,15.0", "tan=1.6,5.0,9.0,4.5,20.0,12.0")).json()
+    ok = c.get(Q.replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=1.6,5.0,9.0,4.5,20.0,12.0")).json()
     assert ok["market_used"] and len(ok["win_eval"]) == 6
     # 本命でもオッズが安すぎれば単勝は買わない
     assert all(not (p["kind"] == "win" and p["ev"] < 1.10) for p in ok["picks"])
@@ -71,6 +71,8 @@ def test_warnings_logging_and_report(monkeypatch):
     # 結果を入れると答え合わせに出る
     c.get("/api/m/result?hd=20261215&jcd=24&rno=12&order=1-2-3-4-5-6&t1=1:160")
     rep = c.get("/api/report").json()
+    assert rep["accuracy"]["races"] == 1 and rep["accuracy"]["model"]["log_loss"] > 0
+    assert sum(g["races"] for g in rep["by_gap"]) == 1
     assert rep["races_with_result"] == 1 and sum(b["n"] for b in rep["calibration"]) == 6
     assert "答え合わせ" in c.get("/stats").text
     assert "{{" not in c.get("/muse").text
@@ -85,14 +87,23 @@ def test_upset_guards():
     assert "2-3" not in combos and "3-2" in combos and any("2-3" in n for n in r["notes"])
     assert [p["kind"] for p in r["picks"]][0] == "win"
     # 市場が1号艇を強く見ていれば、警告して単勝だけ
-    g = c.get(WEAK.replace("tan=6.0,3.0,3.5,6.0,30.0,14.0", "tan=1.6,4.0,6.0,8.0,40.0,25.0")).json()
+    g = c.get(WEAK.replace("tan=3.5,3.6,3.2,4.5,24.0,11.0", "tan=1.6,4.0,6.0,8.0,40.0,25.0")).json()
     assert any("食い違" in w for w in g["warnings"])
     assert all(p["kind"] == "win" for p in g["picks"])
     # 気象の鮮度とオッズの時刻
-    w = c.get(WEAK + "&wx_r=9&odds_at=20:20").json()["warnings"]
-    assert any("9R時点" in x for x in w) and any("20分前" in x for x in w)
+    r = c.get(WEAK + "&wx_r=9&odds_at=20:20").json()
+    assert any("9R時点" in x for x in r["warnings"])
+    assert r["decision"].startswith("判定停止") and "20分前" in r["next"] and not r["picks"]
+    assert any("9分前" in x for x in c.get(WEAK + "&odds_at=20:31").json()["warnings"])
+    # オッズの異常は判定停止
+    for bad in ("1.0,3.6,3.2,4.5,24.0,11.0", "3.5,15.0,15.0,15.0,24.0,11.0", "3.5,3.6,3.2,4.5,24.0,0.0",
+                "3.5,3.6,3.2,欠,24.0,11.0", "9.0,9.5,8.0,9.9,24.0,11.0"):
+        rb = c.get(WEAK.replace("tan=3.5,3.6,3.2,4.5,24.0,11.0", "tan=" + bad)).json()
+        assert rb["decision"].startswith("判定停止") and not rb["picks"], (bad, rb["decision"])
+    nt = c.get(WEAK.replace("&tan=3.5,3.6,3.2,4.5,24.0,11.0", "")).json()
+    assert nt["decision"].startswith("判定停止")
     # 展示前は tan がなくても警告にしない
-    early = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=6.0,3.0,3.5,6.0,30.0,14.0", "")).json()
+    early = c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=3.5,3.6,3.2,4.5,24.0,11.0", "")).json()
     assert not any("tan" in x for x in early["warnings"])
     assert c.get("/api/log").json()["predictions"]
 
@@ -108,3 +119,13 @@ def test_over_budget_is_recorded_for_verification(monkeypatch):
     assert rep["record_only"]["races"] == 1 and rep["record_only"]["payout"] == 300
     assert rep["bought"]["races"] == 0
     assert "記録のみ" in c.get("/stats").text
+
+
+def test_status():
+    c = TestClient(app)
+    s0 = c.get("/api/m/status?hd=20261215&jcd=24&rno=12").json()
+    assert not s0["judged"] and s0["calls"] == 0
+    assert c.get(WEAK).json()["call_no"] == 1
+    assert c.get(WEAK).json()["call_no"] == 2
+    s1 = c.get("/api/m/status?hd=20261215&jcd=24&rno=12").json()
+    assert s1["judged"] and s1["calls"] == 2 and s1["latest"]["decision"] and not s1["result_recorded"]

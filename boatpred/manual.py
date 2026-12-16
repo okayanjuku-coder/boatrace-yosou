@@ -149,13 +149,13 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-15.4"
+PROTOCOL_VERSION = "2026-12-16.1"
 
 # 判定の基準(期待値ベース)
 EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
 MODEL_EV_MIN = 1.25    # モデル単独の確率 × オッズ の下限(市場より明らかに高く見ているときだけ)
 WIN_EDGE_MIN = 0.05    # 単勝: モデルの1着確率 − 市場の1着確率 の下限
-TAN_TOTAL_RANGE = (1.05, 1.45)
+TAN_TOTAL_RANGE = (1.15, 1.40)  # 単勝の払戻率80%なら逆数の合計は約1.25〜1.3
 
 # 荒れ狙い: モデルが1号艇の1着を低く見るレースだけ、配当の高い買い目を買う。
 # 過去データ(2025年で決め、2026年で検証)で回収率が100%を超えた買い方(docs/upset.md)。
@@ -165,11 +165,13 @@ UPSET_EXACTA = 2       # 1号艇を含まない2連単を上位から何点
 UPSET_MIN_EV = 1.0     # 荒れ狙いでも、ブレンド確率×オッズがこれ未満の買い目は外す
 GAP_WARN = 0.20        # モデルと市場の1着確率がこれ以上食い違う艇があれば警告し、単勝だけに減らす
 ODDS_EARLY_MIN = 7     # 単勝オッズを締切の何分より前に読んだら警告するか
+ODDS_STALE_MIN = 10    # これより前に読んだオッズでは判定しない
 
 
-def validate(race: ManualRace, q: dict) -> tuple[list[str], bool]:
-    """入力の警告と、単勝オッズ(市場)を使ってよいか。"""
+def validate(race: ManualRace, q: dict) -> tuple[list[str], bool, str]:
+    """入力の警告と、単勝オッズ(市場)を使ってよいか、判定を止める理由(空なら止めない)。"""
     warn: list[str] = []
+    stop = ""
     e = race.entries
     for b in e:
         if b.nat_win is not None and not (0 <= b.nat_win <= 10):
@@ -186,7 +188,7 @@ def validate(race: ManualRace, q: dict) -> tuple[list[str], bool]:
         for b, t in race.before.exhibition_time.items():
             if not (6.0 <= t <= 7.6):
                 warn.append(f"{b}号艇の展示タイム {t} が範囲外(6.00〜7.60)です")
-    if race.before and q.get("local"):
+    if q.get("local"):
         for b in e:
             if b.loc_win == 0:
                 warn.append(f"{b.boat}号艇は当地の実績がありません(当地勝率0.00)。全国勝率で代わりに計算しています")
@@ -204,29 +206,50 @@ def validate(race: ManualRace, q: dict) -> tuple[list[str], bool]:
             warn.append(f"odds_at(オッズを読んだ時刻)は 20:35 の形で入れてください: {oa}")
         elif m2:
             before = (int(m2[1]) * 60 + int(m2[2])) - (int(m1[1]) * 60 + int(m1[2]))
-            if before > ODDS_EARLY_MIN:
+            if before > ODDS_STALE_MIN:
+                stop = (f"単勝オッズが締切の{before}分前の値です。締切5分前ごろにオッズのページを読み込み直して"
+                        "(古い表示が返るときはURLの最後に &t=現在時刻 を付ける)、新しい値で開き直してください")
+            elif before > ODDS_EARLY_MIN:
                 warn.append(f"単勝オッズは締切の{before}分前の値です。締切が近づくと大きく動くことがあるので、"
                             "締切5分前ごろに読み直してください")
     market_ok = False
-    if not race.tan:
-        if race.before:
-            warn.append("単勝オッズ(tan)がないため、単勝は判定しません")
-    elif any(not t for t in race.tan):
-        warn.append("単勝オッズに 0.0 や空欄があります(票が少ない時間帯に出やすい)。"
-                    "締切5分前ごろに読み直してください。今回は単勝を判定しません")
-    else:
-        total = sum(1 / t for t in race.tan)
-        if not (TAN_TOTAL_RANGE[0] <= total <= TAN_TOTAL_RANGE[1]):
-            warn.append(f"単勝オッズの並びが不自然です(逆数の合計 {total:.2f}、ふつうは1.25前後)。"
-                        "艇番との対応や読み取り位置を確認してください。今回は単勝を判定しません")
+    if race.before and not race.tan:
+        stop = stop or "単勝オッズ(tan)がないため判定できません。締切5分前ごろの単勝オッズを入れて開き直してください"
+    elif race.tan:
+        raw = q.get("tan") or ""
+        tan = race.tan
+        reason = ""
+        if "欠" in raw:
+            reason = "欠場の艇があります。このレースは判定に使わないでください"
+        elif any(t is None or t <= 0 for t in tan):
+            reason = "単勝オッズに 0.0 や空欄があります"
+        elif any(t <= 1.0 for t in tan):
+            reason = "単勝オッズに 1.0 以下の値があります(読み取りの誤りの可能性が高い)"
         else:
-            market_ok = True
-    return warn, market_ok
+            vals = [round(t, 1) for t in tan]
+            if max(vals.count(v) for v in vals) >= 3:
+                reason = "単勝オッズに同じ値が3艇以上並んでいます(読み取りの誤りの可能性が高い)"
+            else:
+                total = sum(1 / t for t in tan)
+                if not (TAN_TOTAL_RANGE[0] <= total <= TAN_TOTAL_RANGE[1]):
+                    reason = (f"単勝オッズ全体の釣り合いが不自然です(逆数の合計 {total:.2f}、ふつうは1.25〜1.3)。"
+                              "艇番との対応や読み取り位置を確認してください")
+                else:
+                    market_ok = True
+                    dup = sorted({v for v in vals if vals.count(v) == 2 and v >= 10})
+                    if dup:
+                        warn.append(f"単勝オッズに同じ値({', '.join(map(str, dup))})が2艇あります。読み取りを確認してください")
+        if reason:
+            warn.append(reason)
+            if race.before:
+                stop = stop or (reason + "。オッズのページを読み込み直して(古い表示が返るときはURLの最後に "
+                                "&t=現在時刻 を付ける)、正しい値で開き直してください")
+    return warn, market_ok, stop
 
 
 def run(q: dict, hd: str, now_iso: str) -> dict:
     race = parse_params(q)
-    warnings, market_ok = validate(race, q)
+    warnings, market_ok, stop = validate(race, q)
     if not market_ok:
         race.tan = None  # 怪しいオッズは確率のブレンドにも使わない
     probs, model_win = blended_probs(race)
@@ -349,6 +372,9 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
             decision = "展示待ち(荒れ狙いの対象になるかもしれない)"
             res["next"] = ("展示航走の後に、展示タイム(ex)・進入コース(course)・単勝オッズ(tan、締切5分前ごろ)を"
                            "入れて開き直してください。")
+    elif stop:
+        decision, picks = "判定停止(入力の確認が必要)", []
+        res["next"] = stop
     elif not picks:
         decision = "見送り"
     elif spent + cost > DAILY_BUDGET:
@@ -367,6 +393,7 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         f"{p['label']} {p['combo']} {p['stake']}円" + (f"(オッズ{p['odds']})" if p.get("odds") else "")
         for p in picks)
         if decision == "買う" else decision) + (f"(警告{len(warnings)}件)" if warnings else ""))
+    res["call_no"] = store.race_status(hd, race.jcd, race.rno)["calls"] + 1
     store.log_prediction({
         "created_at": now_iso, "hd": hd, "jcd": race.jcd, "rno": race.rno, "deadline": race.deadline,
         "source": "muse", "model": model_name, "inputs": res["inputs"], "win_prob": res["win_prob"],
@@ -374,6 +401,17 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         "odds": {"tan": race.tan, "combos": {f"{k[0]}:{k[1]}": v for k, v in odds.items()}},
         "decision": decision, "picks": picks or res.get("paper_picks", []), "warnings": warnings})
     return res
+
+
+def status(q: dict) -> dict:
+    """判定・結果の記録があるかを返す(タイムアウトのあとに確かめる用)。"""
+    hd = q.get("hd", "")
+    jcd = (q.get("jcd") or "").zfill(2)
+    rno = int(q.get("rno", "0") or 0)
+    if not (re.fullmatch(r"\d{8}", hd) and jcd in VENUES and 1 <= rno <= 12):
+        raise InputError("hd(日付8桁)・jcd・rno が必要です")
+    return {"protocol_version": PROTOCOL_VERSION, "race": f"{hd} {VENUES[jcd]}{rno}R",
+            **store.race_status(hd, jcd, rno)}
 
 
 def settle(q: dict) -> dict:

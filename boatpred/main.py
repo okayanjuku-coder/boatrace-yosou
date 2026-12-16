@@ -165,6 +165,8 @@ def _manual(request: Request, fn):
     try:
         if fn == "run":
             return manual.run(q, service.today_hd(), service.now_jst().isoformat())
+        if fn == "status":
+            return manual.status(q)
         return manual.settle(q)
     except manual.InputError as e:
         return {"error": str(e), "help": "/muse に使い方があります"}
@@ -180,6 +182,12 @@ def api_manual(request: Request):
 def page_manual(request: Request):
     """/api/m と同じ内容を、読みやすい画面で返す。"""
     return templates.TemplateResponse(request, "manual.html", {"r": _manual(request, "run")})
+
+
+@app.get("/api/m/status", dependencies=[Depends(check_key)])
+def api_manual_status(request: Request):
+    """そのレースを判定済みか・結果を記録済みか。例: ?hd=20261216&jcd=14&rno=4"""
+    return _manual(request, "status")
 
 
 @app.get("/api/m/result", dependencies=[Depends(check_key)])

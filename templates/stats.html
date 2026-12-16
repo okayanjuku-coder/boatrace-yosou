@@ -10,6 +10,20 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th><th>単勝の回収率</th></tr>
 {% for c in s.calibration %}<tr><td>{{ c.band }}</td><td>{{ c.n }}</td><td>{{ (c.predicted*100)|round(1) }}%</td><td>{{ (c.actual*100)|round(1) }}%</td><td>{{ ((c.tan_roi or 0)*100)|round(0) }}%</td></tr>{% endfor %}
 </table>
+<h2>どちらが正確か(モデル・市場・混合)</h2>
+<p>単勝オッズが正しく記録されたレース {{ s.accuracy.races }} 件で、1着の予想の正確さを比べたものです。数字が小さいほど正確です。
+モデルが市場より正確でなければ、長く続けて儲けるのは難しいです。</p>
+{% if s.accuracy.races %}<table><tr><th></th><th>対数損失</th><th>ブライアスコア</th></tr>
+{% for k, label in [("model", "モデル単独"), ("market", "市場(単勝オッズ)"), ("blend", "混合")] %}
+<tr><td>{{ label }}</td><td>{{ s.accuracy[k].log_loss }}</td><td>{{ s.accuracy[k].brier }}</td></tr>{% endfor %}</table>{% endif %}
+<h2>食い違いの大きさ別</h2>
+<p>モデルと市場の1着確率の差(6艇のうち最大)で分けたものです。「本命の的中」は、確率が一番高い艇が1着だった割合です。</p>
+<table><tr><th>食い違い</th><th>レース</th><th>モデルの本命</th><th>市場の本命</th><th>買い目ありのレース</th><th>的中レース</th><th>回収率</th></tr>
+{% for g in s.by_gap %}<tr><td>{{ g.band }}</td><td>{{ g.races }}</td>
+<td>{% if g.model_top_hit is not none %}{{ (g.model_top_hit*100)|round(1) }}%{% else %}-{% endif %}</td>
+<td>{% if g.market_top_hit is not none %}{{ (g.market_top_hit*100)|round(1) }}%{% else %}-{% endif %}</td>
+<td>{{ g.pick_races }}</td><td>{{ g.pick_hit_races }}</td><td>{% if g.roi is not none %}{{ (g.roi*100)|round(1) }}%{% else %}-{% endif %}</td></tr>{% endfor %}
+</table>
 <h2>判定どおりに買っていたら(検証用)</h2>
 <p>予算オーバーで「記録のみ」にしたレースも含めた、買い目の判定そのものの成績です。結果を記録したレースだけを数えます。</p>
 <table><tr><th></th><th>レース</th><th>的中レース</th><th>投資</th><th>払戻</th><th>回収率</th></tr>

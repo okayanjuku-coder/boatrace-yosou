@@ -183,3 +183,19 @@ def recent_predictions(limit: int = 50) -> list[dict]:
             d[k] = json.loads(d[k] or "null")
         out.append(d)
     return out
+
+
+def race_status(hd: str, jcd: str, rno: int) -> dict:
+    """このレースの判定の記録と、結果の記録があるか。"""
+    rows = query("SELECT created_at, decision, picks, warnings FROM predictions WHERE hd=? AND jcd=? AND rno=? "
+                 "ORDER BY id", (hd, jcd, rno))
+    res = query("SELECT finish, payouts FROM results WHERE hd=? AND jcd=? AND rno=?", (hd, jcd, rno))
+    latest = None
+    if rows:
+        at, dec, picks, warns = rows[-1]
+        latest = {"created_at": at, "decision": dec, "picks": json.loads(picks or "[]"),
+                  "warnings": json.loads(warns or "[]")}
+    return {"judged": bool(rows), "calls": len(rows), "latest": latest,
+            "history": [{"created_at": r[0], "decision": r[1]} for r in rows],
+            "result_recorded": bool(res), "finish": json.loads(res[0][0]) if res else None,
+            "payouts": json.loads(res[0][1]) if res and res[0][1] else None}

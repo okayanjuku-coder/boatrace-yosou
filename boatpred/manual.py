@@ -471,11 +471,26 @@ def settle(q: dict) -> dict:
     if old and old[0][0]:  # 送り直しで一部だけ入れても、前に入れた払戻は残す
         import json
         for kind, tbl in json.loads(old[0][0]).items():
+            if kind.startswith("_"):
+                continue
             merged[kind] = {tuple(int(x) for x in k.split("-")): y for k, y in tbl.items()}
     for kind, tbl in payouts.items():
         merged[kind] = tbl
     store.settle(hd, jcd, rno, merged)
-    store.save_result(hd, jcd, rno, order, payouts)
+    extra_warn = []
+    final_tan = None
+    if q.get("tan"):
+        try:
+            final_tan = _list(q.get("tan"), "tan")
+        except InputError as e:
+            extra_warn.append(f"確定オッズ(tan)を記録できませんでした: {e}")
+        if final_tan and any(t is None or t <= 1.0 for t in final_tan):
+            extra_warn.append("確定オッズ(tan)に 1.0 以下や空欄があるので記録しませんでした")
+            final_tan = None
+    if len(order) < 6:
+        extra_warn.append(f"着順が{len(order)}着までしかありません。分かったら6着まで入れて送り直してください")
+    store.save_result(hd, jcd, rno, order, payouts, final_tan=final_tan)
     return {"protocol_version": PROTOCOL_VERSION, "settled": f"{hd} {VENUES[jcd]}{rno}R",
+            "final_tan_recorded": bool(final_tan), "warnings": extra_warn,
             "already_settled": already,
             "note": "同じレースを送り直しても二重には記録されません(上書き)" , **store.stats()}

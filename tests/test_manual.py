@@ -143,3 +143,17 @@ def test_cancel_removes_budget_and_picks():
     rep = c.get("/api/report").json()
     assert rep["rule_result"]["all"]["races"] == 0 and rep["picks"]["bets"] == 0
     assert rep["races_with_result"] == 1
+
+
+def test_final_odds_and_breakdowns():
+    c = TestClient(app)
+    c.get(WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=3.5,3.9,3.2,4.5,24.0,11.0", ""))
+    r = c.get("/api/m/result?hd=20261215&jcd=24&rno=12&order=2-1-3&t1=2:390&tan=3.6,3.9,3.1,4.6,25.0,12.0").json()
+    assert r["final_tan_recorded"] and any("3着まで" in w for w in r["warnings"])
+    c.get("/api/m/result?hd=20261215&jcd=24&rno=12&order=2-1-3-4-5-6")
+    rep = c.get("/api/report").json()
+    assert rep["final_odds_recorded"] == 1 and rep["accuracy"]["races"] == 1
+    assert rep["calibration_by_stage"]["early"] and not rep["calibration_by_stage"]["final"]
+    st = c.get("/api/m/status?hd=20261215&jcd=24&rno=12").json()
+    assert st["finish"] == [2, 1, 3, 4, 5, 6] and st["payouts"]["_tan"][0] == 3.6
+    assert "場別" in c.get("/stats").text

@@ -137,12 +137,18 @@ def log_prediction(row: dict) -> None:
              j(row.get("odds")), row.get("decision", ""), j(row.get("picks")), j(row.get("warnings"))))
 
 
-def save_result(hd: str, jcd: str, rno: int, finish: list[int], payouts: dict) -> None:
+def save_result(hd: str, jcd: str, rno: int, finish: list[int], payouts: dict, final_tan: list | None = None) -> None:
+    """結果を保存する。final_tan(締切後の確定単勝オッズ、1〜6号艇)は payouts の "_tan" に入れる。"""
     pay = {k: {"-".join(map(str, c)): y for c, y in v.items()} for k, v in payouts.items()}
+    if final_tan:
+        pay["_tan"] = final_tan
     with _lock, _db() as (c, pg):
         old = c.execute(_q("SELECT payouts FROM results WHERE hd=? AND jcd=? AND rno=?", pg), (hd, jcd, rno)).fetchone()
         if old and old[0]:
             pay = {**json.loads(old[0]), **pay}  # 着順だけを送り直しても、前に入れた払戻は消さない
+        if not finish and old:
+            prev = c.execute(_q("SELECT finish FROM results WHERE hd=? AND jcd=? AND rno=?", pg), (hd, jcd, rno)).fetchone()
+            finish = json.loads(prev[0]) if prev and prev[0] else finish
         c.execute(_q("DELETE FROM results WHERE hd=? AND jcd=? AND rno=?", pg), (hd, jcd, rno))
         c.execute(_q("INSERT INTO results VALUES (?,?,?,?,?)", pg),
                   (hd, jcd, rno, json.dumps(finish), json.dumps(pay, ensure_ascii=False)))
@@ -160,14 +166,15 @@ def latest_predictions() -> list[dict]:
     """レースごとの最後の予想と、その結果。"""
     rows = query(
         "SELECT p.hd, p.jcd, p.rno, p.win_prob, p.model_win_prob, p.odds, p.decision, p.picks, p.created_at, "
-        "r.finish, r.payouts FROM predictions p JOIN "
+        "p.inputs, r.finish, r.payouts FROM predictions p JOIN "
         "(SELECT hd, jcd, rno, MAX(id) AS mid FROM predictions GROUP BY hd, jcd, rno) last ON p.id=last.mid "
         "LEFT JOIN results r ON p.hd=r.hd AND p.jcd=r.jcd AND p.rno=r.rno ORDER BY p.hd, p.created_at")
     out = []
-    for hd, jcd, rno, wp, mwp, odds, dec, picks, at, fin, pay in rows:
+    for hd, jcd, rno, wp, mwp, odds, dec, picks, at, inp, fin, pay in rows:
         out.append({"hd": hd, "jcd": jcd, "rno": rno, "win_prob": json.loads(wp or "{}"),
                     "model_win_prob": json.loads(mwp or "{}"), "odds": json.loads(odds or "null"),
                     "decision": dec, "picks": json.loads(picks or "[]"), "created_at": at,
+                    "inputs": json.loads(inp or "{}"),
                     "finish": json.loads(fin) if fin else None, "payouts": json.loads(pay) if pay else None})
     return out
 

@@ -6,10 +6,17 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <body>
 <h1>答え合わせ</h1>
 <p>記録したレース: {{ s.races_logged }}(結果あり {{ s.races_with_result }})/ 保存先: {{ s.storage }}</p>
+<p>判定の内訳: {% for k, v in s.decision_counts.items() %}{{ k }} {{ v }}件{% if not loop.last %} / {% endif %}{% endfor %}<br>
+市場と比べられるレース: {{ s.races_with_market }}(うち確定オッズあり {{ s.final_odds_recorded }})</p>
 <h2>1着確率の当たり具合</h2>
 <table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th><th>単勝の回収率</th></tr>
 {% for c in s.calibration %}<tr><td>{{ c.band }}</td><td>{{ c.n }}</td><td>{{ (c.predicted*100)|round(1) }}%</td><td>{{ (c.actual*100)|round(1) }}%</td><td>{{ ((c.tan_roi or 0)*100)|round(0) }}%</td></tr>{% endfor %}
 </table>
+{% for stg, label in [("early", "展示前(一次判定)で終わったレース"), ("final", "展示後まで判定したレース")] %}
+<h3>{{ label }}</h3>
+<table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th></tr>
+{% for c in s.calibration_by_stage[stg] %}<tr><td>{{ c.band }}</td><td>{{ c.n }}</td><td>{{ (c.predicted*100)|round(1) }}%</td><td>{{ (c.actual*100)|round(1) }}%</td></tr>{% endfor %}
+</table>{% endfor %}
 <h2>どちらが正確か(モデル・市場・混合)</h2>
 <p>単勝オッズが正しく記録されたレース {{ s.accuracy.races }} 件で、1着の予想の正確さを比べたものです。数字が小さいほど正確です。
 モデルが市場より正確でなければ、長く続けて儲けるのは難しいです。</p>
@@ -24,6 +31,12 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <td>{% if g.market_top_hit is not none %}{{ (g.market_top_hit*100)|round(1) }}%{% else %}-{% endif %}</td>
 <td>{{ g.pick_races }}</td><td>{{ g.pick_hit_races }}</td><td>{% if g.roi is not none %}{{ (g.roi*100)|round(1) }}%{% else %}-{% endif %}</td></tr>{% endfor %}
 </table>
+<h2>判定の種類別・場別の成績(買い目があったレース)</h2>
+{% for title, rows in [("判定の種類別", s.by_decision), ("場別", s.by_venue)] %}
+<h3>{{ title }}</h3>
+<table><tr><th></th><th>レース</th><th>的中レース</th><th>投資</th><th>払戻</th><th>回収率</th></tr>
+{% for r in rows %}<tr><td>{{ r.key }}</td><td>{{ r.races }}</td><td>{{ r.hit_races }}</td><td>{{ r.stake }}円</td><td>{{ r.payout }}円</td><td>{% if r.roi is not none %}{{ (r.roi*100)|round(1) }}%{% else %}-{% endif %}</td></tr>{% endfor %}
+</table>{% endfor %}
 <h2>判定どおりに買っていたら(検証用)</h2>
 <p>予算オーバーで「記録のみ」にしたレースも含めた、買い目の判定そのものの成績です。結果を記録したレースだけを数えます。</p>
 <table><tr><th></th><th>レース</th><th>的中レース</th><th>投資</th><th>払戻</th><th>回収率</th></tr>

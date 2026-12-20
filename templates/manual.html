@@ -11,7 +11,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <p>使い方は <a href="/muse">/muse</a> を見てください。</p>
 {% else %}
 <h1>{{ r.venue }} {{ r.rno }}R {% if r.deadline %}(締切 {{ r.deadline }}){% endif %}</h1>
-<p class="big">判定: {{ r.decision }}</p>
+<p class="big">判定: {{ r.decision }}(decision_code: {{ r.decision_code }})</p>
 <p>モデルの1号艇の1着確率: {{ (r.boat1_model_prob*100)|round(1) }}%({% if r.upset_target %}荒れ狙いの対象{% else %}対象外{% endif %})</p>
 {% if r.warnings %}<div style="background:#fef3c7;padding:8px 12px;border-radius:8px"><b>警告</b><ul>{% for w in r.warnings %}<li>{{ w }}</li>{% endfor %}</ul></div>{% endif %}
 {% if r.notes %}<ul>{% for n in r.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
@@ -25,6 +25,10 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <table><tr><th>艇</th><th>オッズ</th><th>市場の確率</th><th>モデル</th><th>期待値</th></tr>
 {% for w in r.win_eval %}<tr><td>{{ w.boat }}</td><td>{{ w.odds }}</td><td>{{ (w.market_prob*100)|round(1) }}%</td><td>{{ (w.model_prob*100)|round(1) }}%</td><td>{{ w.ev }}</td></tr>{% endfor %}
 </table>{% endif %}
+{% for title, rows in [("オッズ待ちの買い目", r.pending_picks), ("記録のみの買い目(購入しない)", r.paper_picks)] %}{% if rows %}
+<h2>{{ title }}</h2><ul>{% for p in rows %}<li>{{ p.label }} {{ p.combo }}{% if p.odds %}(オッズ{{ p.odds }}){% endif %}{% if p.need_odds %} 必要オッズ{{ p.need_odds }}倍以上{% endif %}</li>{% endfor %}</ul>
+{% endif %}{% endfor %}
+<p>モデルの重み: {{ r.model_weight }}(食い違い {{ ((r.model_market_gap or 0)*100)|round(1) }}ポイント)</p>
 <h2>買い目の候補</h2>
 <table><tr><th>買い目</th><th>オッズのコード</th><th>的中確率</th><th>必要オッズ</th><th>実際のオッズ</th><th>期待値</th></tr>
 {% for c in r.candidates %}<tr><td>{{ c.label }} {{ c.combo }}</td><td>{{ c.code }}:{{ c.combo }}</td><td>{{ (c.prob*100)|round(1) }}%</td>

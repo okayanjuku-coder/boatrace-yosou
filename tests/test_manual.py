@@ -14,6 +14,10 @@ Q = ("/api/m?jcd=24&rno=12&dl=20:40&grade=A1,A2,B1,A1,B1,A2&win=7.1,5.8,4.9,6.5,
 @pytest.fixture(autouse=True)
 def tmpdb(monkeypatch, tmp_path):
     monkeypatch.setattr(store, "DB_PATH", str(tmp_path / "p.db"))
+    # 買い目の流れを確かめるテストでは、食い違いによる重みの引き下げを止めておく(専用のテストで確かめる)
+    from boatpred import manual
+    monkeypatch.setattr(manual, "GAP_FULL", 1.0)
+    monkeypatch.setattr(manual, "GAP_ZERO", 1.1)
     monkeypatch.setattr(service, "today_hd", lambda: "20261215")
     monkeypatch.setattr(service, "now_jst", lambda: datetime(2026, 12, 15, 20, 20, tzinfo=service.JST))
 
@@ -25,14 +29,20 @@ WEAK = (Q.replace("grade=A1,A2,B1,A1,B1,A2", "grade=B2,A1,A1,A2,B1,A2")
          .replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=3.5,3.9,3.2,4.5,24.0,11.0"))
 
 
+WEAK_BUY = WEAK + "&odds=2t:2-3:20.0,2t:3-2:20.0"
+
+
 def test_strong_boat1_is_skipped_and_weak_is_bought():
     c = TestClient(app)
     strong = c.get(Q).json()
     assert not strong["upset_target"] and not any(p.get("rule") for p in strong["picks"])
     early = c.get(Q.replace("&ex=6.75,6.80,6.82,6.74,6.85,6.79", "")).json()
     assert "対象外" in early["decision"]
-    r = c.get(WEAK).json()
-    assert r["upset_target"] and r["decision"] == "買う", r
+    w = c.get(WEAK).json()
+    assert w["decision_code"] == "need_exacta_odds" and not w["picks"] and len(w["pending_picks"]) == 3
+    assert "2t:2-3" in w["next"]
+    r = c.get(WEAK_BUY).json()
+    assert r["upset_target"] and r["decision"] == "買う" and r["decision_code"] == "buy", r
     kinds = [p["kind"] for p in r["picks"]]
     assert kinds.count("win") == 1 and kinds.count("exacta") == 2
     assert all("1" not in p["combo"].split("-") for p in r["picks"] if p["kind"] == "exacta")
@@ -43,7 +53,7 @@ def test_strong_boat1_is_skipped_and_weak_is_bought():
     assert s["hits"] == 1 and s["total_payout"] == 500 and not s["already_settled"]
     s2 = c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&order={p['combo']}-1-2").json()
     assert s2["already_settled"] and s2["total_payout"] == 500 and s2["protocol_version"]
-    assert "荒れ狙い" in c.get(WEAK.replace("/api/m", "/m")).text
+    assert "荒れ狙い" in c.get(WEAK_BUY.replace("/api/m", "/m")).text
 
 
 def test_input_errors_and_pages():
@@ -83,6 +93,7 @@ def test_upset_guards():
     c = TestClient(app)
     # 2連単のオッズが安ければ外す
     r = c.get(WEAK + "&odds=2t:2-3:2.0,2t:3-2:50.0").json()
+    assert r["decision_code"] == "buy"
     combos = [p["combo"] for p in r["picks"] if p["kind"] == "exacta"]
     assert "2-3" not in combos and "3-2" in combos and any("2-3" in n for n in r["notes"])
     assert [p["kind"] for p in r["picks"]][0] == "win"
@@ -111,7 +122,7 @@ def test_upset_guards():
 def test_over_budget_is_recorded_for_verification(monkeypatch):
     c = TestClient(app)
     monkeypatch.setattr(store, "spent_on", lambda hd, exclude=(): 900)
-    r = c.get(WEAK).json()
+    r = c.get(WEAK_BUY).json()
     assert r["decision"].startswith("記録のみ") and not r["picks"] and r["paper_picks"]
     pk = r["paper_picks"][0]
     c.get(f"/api/m/result?hd=20261215&jcd=24&rno=12&order={pk['combo']}-1-3&t1={pk['combo']}:300")
@@ -133,7 +144,7 @@ def test_status():
 
 def test_cancel_removes_budget_and_picks():
     c = TestClient(app)
-    r = c.get(WEAK).json()
+    r = c.get(WEAK_BUY).json()
     assert r["decision"] == "買う" and store.spent_on("20261215") > 0
     x = c.get("/api/m/cancel?hd=20261215&jcd=24&rno=12&reason=締切に間に合わず").json()
     assert x["decision_code"] == "cancelled" and x["spent_today"] == 0
@@ -157,3 +168,24 @@ def test_final_odds_and_breakdowns():
     st = c.get("/api/m/status?hd=20261215&jcd=24&rno=12").json()
     assert st["finish"] == [2, 1, 3, 4, 5, 6] and st["payouts"]["_tan"][0] == 3.6
     assert "場別" in c.get("/stats").text
+
+
+def test_continuous_weight_dup_odds_and_skip_exacta(monkeypatch):
+    from boatpred import manual
+    c = TestClient(app)
+    # 同じ値2艇は確認を求め、tan_ok=1 で通る
+    dup = WEAK_BUY.replace("tan=3.5,3.9,3.2,4.5,24.0,11.0", "tan=3.5,3.9,3.2,4.5,24.0,24.0")
+    d = c.get(dup).json()
+    assert d["decision_code"] == "stopped" and "tan_ok=1" in d["next"]
+    assert c.get(dup + "&tan_ok=1").json()["decision_code"] != "stopped"
+    # 2連単のオッズが読めないときは exacta=skip で単勝だけ
+    sk = c.get(WEAK + "&exacta=skip").json()
+    assert sk["decision_code"] == "buy" and all(p["kind"] == "win" for p in sk["picks"])
+    assert any("オッズが読めなかった" in n for n in sk["notes"])
+    # 食い違いが大きいと重みが下がる
+    monkeypatch.setattr(manual, "GAP_FULL", 0.10)
+    monkeypatch.setattr(manual, "GAP_ZERO", 0.30)
+    g = c.get(WEAK_BUY.replace("tan=3.5,3.9,3.2,4.5,24.0,11.0", "tan=1.6,4.0,6.0,8.0,40.0,25.0")).json()
+    assert g["model_weight"] < 0.5 and g["decision_code"] in ("record_gap", "skip", "buy")
+    assert manual.model_weight(0.05) == 0.5 and manual.model_weight(0.5) == manual.MIN_MODEL_WEIGHT
+    assert manual.MIN_MODEL_WEIGHT < manual.model_weight(0.2) < 0.5

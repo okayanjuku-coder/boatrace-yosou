@@ -94,15 +94,25 @@ def parse_params(q: dict) -> ManualRace:
     return ManualRace(jcd, rno, (q.get("dl") or "").strip(), entries, before, tan)
 
 
-def blended_probs(race: ManualRace) -> tuple[Probabilities, dict[int, float]]:
+def model_weight(gap: float) -> float:
+    """モデルと市場の食い違いが大きいほど、モデルの重みを連続的に下げる。"""
+    if gap <= GAP_FULL:
+        return MODEL_WEIGHT
+    if gap >= GAP_ZERO:
+        return MIN_MODEL_WEIGHT
+    return MODEL_WEIGHT - (MODEL_WEIGHT - MIN_MODEL_WEIGHT) * (gap - GAP_FULL) / (GAP_ZERO - GAP_FULL)
+
+
+def blended_probs(race: ManualRace, weight: float = MODEL_WEIGHT, model=None) -> tuple[Probabilities, dict[int, float]]:
     """モデルの1着確率と単勝オッズから読む市場の1着確率を混ぜ、それを強さにして着順確率を出す。"""
-    model, _, _ = predict(race.jcd, race.entries, race.before)
+    if model is None:
+        model, _, _ = predict(race.jcd, race.entries, race.before)
     model_win = dict(model.win)
     if race.tan and all(t and t > 0 for t in race.tan):
         inv = [1 / t for t in race.tan]
         tot = sum(inv)
         market = {i + 1: v / tot for i, v in enumerate(inv)}
-        win = {b: MODEL_WEIGHT * model_win[b] + (1 - MODEL_WEIGHT) * market[b] for b in model_win}
+        win = {b: weight * model_win[b] + (1 - weight) * market[b] for b in model_win}
     else:
         return model, model_win
     strength = {b: math.log(max(p, 1e-6)) for b, p in win.items()}
@@ -149,7 +159,7 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-16.2"
+PROTOCOL_VERSION = "2026-12-20.1"
 
 # 判定の基準(期待値ベース)
 EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
@@ -164,7 +174,10 @@ UPSET_SKIP_EARLY = 0.40  # 展示前の時点でこれ以上なら、対象外�
 UPSET_EXACTA = 2       # 1号艇を含まない2連単を上位から何点
 UPSET_MIN_EV = 1.0     # 荒れ狙いの2連単: ブレンド確率×オッズがこれ未満の点は外す
 UPSET_WIN_MIN_EV = 1.10  # 荒れ狙いの単勝: ブレンド確率×オッズがこれ未満なら外す
-GAP_WARN = 0.20        # モデルと市場の1着確率がこれ以上食い違う艇があれば、買わずに記録のみ
+GAP_WARN = 0.20        # モデルと市場の1着確率がこれ以上食い違う艇があれば警告する
+GAP_FULL = 0.10        # 食い違いがこれ以下ならモデルの重みはそのまま(MODEL_WEIGHT)
+GAP_ZERO = 0.30        # 食い違いがこれ以上ならモデルの重みは最小(MIN_MODEL_WEIGHT)。間は連続的に下げる
+MIN_MODEL_WEIGHT = 0.1
 ODDS_EARLY_MIN = 7     # 単勝オッズを締切の何分より前に読んだら警告するか
 ODDS_STALE_MIN = 10    # これより前に読んだオッズでは判定しない
 
@@ -237,9 +250,11 @@ def validate(race: ManualRace, q: dict) -> tuple[list[str], bool, str]:
                               "艇番との対応や読み取り位置を確認してください")
                 else:
                     market_ok = True
-                    dup = sorted({v for v in vals if vals.count(v) == 2 and v >= 10})
-                    if dup:
-                        warn.append(f"単勝オッズに同じ値({', '.join(map(str, dup))})が2艇あります。読み取りを確認してください")
+                    dup = sorted({v for v in vals if vals.count(v) == 2})
+                    if dup and q.get("tan_ok") != "1":
+                        market_ok = False
+                        reason = (f"単勝オッズに同じ値({', '.join(map(str, dup))})が2艇あります。読み直して本当に同じ値なら、"
+                                  "tan_ok=1 を付けて開き直してください")
         if reason:
             warn.append(reason)
             if race.before:
@@ -248,14 +263,75 @@ def validate(race: ManualRace, q: dict) -> tuple[list[str], bool, str]:
     return warn, market_ok, stop
 
 
+ORDER_K = {"win": 0, "exacta": 1, "quinella": 2, "trio": 3}
+
+
+def select(race: ManualRace, probs: Probabilities, model_win: dict, model_tables: dict, market_win: dict,
+           odds: dict, upset: bool) -> tuple[list[dict], list[dict], list[str]]:
+    """確率(混合)とオッズから買い目を選ぶ。(買い目, オッズ待ちの2連単, 外した理由)"""
+    picks, pending, notes = [], [], []
+    market_ok = bool(market_win)
+    if not race.before or not market_ok:
+        return picks, pending, notes
+    # ふつうの期待値の買い目(単勝)
+    for b in sorted(probs.win):
+        t = race.tan[b - 1]
+        ev, mev = probs.win[b] * t, model_win[b] * t
+        if ev >= EV_MIN and mev >= MODEL_EV_MIN and model_win[b] - market_win[b] >= WIN_EDGE_MIN and t <= MAX_ODDS:
+            picks.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(b), "prob": round(probs.win[b], 4),
+                          "model_prob": round(model_win[b], 4), "odds": t, "ev": round(ev, 3), "stake": UNIT,
+                          "rule": "期待値"})
+    # ふつうの期待値の買い目(組み合わせ。オッズを入れたものだけ)
+    tables = {"exacta": probs.exacta(), "quinella": probs.quinella(), "trio": probs.trio()}
+    for (kind, combo), o in odds.items():
+        if kind == "win":
+            continue
+        nums = tuple(int(x) for x in re.split(r"[-=]", combo))
+        key = nums if kind == "exacta" else tuple(sorted(nums))
+        bp, mp = tables[kind].get(key, 0.0), model_tables[kind].get(key, 0.0)
+        if bp * o >= EV_MIN and mp * o >= MODEL_EV_MIN and o <= MAX_ODDS:
+            picks.append({"kind": kind, "code": CODE_OF[kind], "label": KIND_LABEL[kind], "combo": combo,
+                          "prob": round(bp, 4), "model_prob": round(mp, 4), "odds": o, "ev": round(bp * o, 3),
+                          "stake": UNIT, "rule": "期待値"})
+    if upset:
+        have = {(p["kind"], p["combo"]) for p in picks}
+        top = max(model_win, key=model_win.get)
+        t = race.tan[top - 1]
+        ev = probs.win[top] * t
+        if ev >= UPSET_WIN_MIN_EV:
+            if ("win", str(top)) not in have:
+                picks.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(top),
+                              "prob": round(probs.win[top], 4), "model_prob": round(model_win[top], 4), "odds": t,
+                              "ev": round(ev, 3), "stake": UNIT, "rule": "荒れ狙い"})
+        else:
+            notes.append(f"単勝{top}はオッズ{t}で期待値{ev:.2f}({UPSET_WIN_MIN_EV}未満)なので外しました")
+        ex = sorted(((k, v) for k, v in model_tables["exacta"].items() if 1 not in k), key=lambda kv: -kv[1])
+        for (a_, b_), mp in ex[:UPSET_EXACTA]:
+            combo = f"{a_}-{b_}"
+            if ("exacta", combo) in have:
+                continue
+            bp = tables["exacta"].get((a_, b_), mp)
+            need = round(UPSET_MIN_EV / bp, 1) if bp else None
+            o = odds.get(("exacta", combo))
+            row = {"kind": "exacta", "code": "2t", "label": "2連単", "combo": combo, "prob": round(bp, 4),
+                   "model_prob": round(mp, 4), "need_odds": need, "stake": UNIT, "rule": "荒れ狙い"}
+            if o is None:
+                pending.append({**row, "odds": None, "ev": None})
+            elif bp * o < UPSET_MIN_EV:
+                notes.append(f"2連単{combo}はオッズ{o}で期待値{bp * o:.2f}({UPSET_MIN_EV}未満)なので外しました")
+            else:
+                picks.append({**row, "odds": o, "ev": round(bp * o, 3)})
+    picks.sort(key=lambda p: (ORDER_K[p["kind"]], -p["ev"]))
+    return picks[:MAX_BETS_PER_RACE], pending, notes
+
+
 def run(q: dict, hd: str, now_iso: str) -> dict:
     race = parse_params(q)
     warnings, market_ok, stop = validate(race, q)
     if not market_ok:
         race.tan = None  # 怪しいオッズは確率のブレンドにも使わない
-    probs, model_win = blended_probs(race)
     model_probs, _, model_name = predict(race.jcd, race.entries, race.before)
-    cands = candidates(probs)
+    model_win = dict(model_probs.win)
     odds = {}
     for k, v in parse_odds(q.get("odds")).items():
         if v < 1.0:
@@ -267,8 +343,26 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         inv = {i + 1: 1 / t for i, t in enumerate(race.tan)}
         tot = sum(inv.values())
         market_win = {b: v / tot for b, v in inv.items()}
+    gap = max((abs(model_win[b] - market_win[b]) for b in market_win), default=0.0)
+    weight = model_weight(gap) if market_ok else MODEL_WEIGHT
+    probs, _ = blended_probs(race, weight, model_probs)
+    model_tables = {"exacta": model_probs.exacta(), "quinella": model_probs.quinella(), "trio": model_probs.trio()}
+    upset = model_win[1] < UPSET_TH
+    if market_ok and gap >= GAP_WARN:
+        far = max(market_win, key=lambda b: abs(model_win[b] - market_win[b]))
+        warnings.append(f"モデルと市場の見方が大きく食い違っています({far}号艇: モデル{model_win[far]:.0%}・"
+                        f"市場{market_win[far]:.0%})。モデルが見落としている事情があるかもしれないので、"
+                        f"モデルの重みを{weight:.2f}に下げて判定します")
+    notes = []
+    if race.before and upset and not market_ok:
+        notes.append("荒れ狙いの対象ですが、単勝オッズ(tan)が使えないため買い目を決められません")
+    picks, pending, n2 = select(race, probs, model_win, model_tables, market_win, odds, upset)
+    notes += n2
+    std_picks: list[dict] = []
+    if weight < MODEL_WEIGHT:
+        std_probs, _ = blended_probs(race, MODEL_WEIGHT, model_probs)
+        std_picks, _, _ = select(race, std_probs, model_win, model_tables, market_win, odds, upset)
 
-    # 単勝は全艇を評価(オッズは tan をそのまま使う)
     win_eval = []
     for b in sorted(probs.win):
         row = {"boat": b, "prob": round(probs.win[b], 4), "model_prob": round(model_win[b], 4)}
@@ -278,125 +372,71 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
                        model_ev=round(model_win[b] * t, 3))
         win_eval.append(row)
 
-    model_tables = {"exacta": model_probs.exacta(), "quinella": model_probs.quinella(), "trio": model_probs.trio()}
-    picks = []
-    reasons = []
-    if race.before and market_ok:
-        for r in win_eval:
-            ok = r["ev"] >= EV_MIN and r["model_ev"] >= MODEL_EV_MIN and \
-                r["model_prob"] - r["market_prob"] >= WIN_EDGE_MIN and r["odds"] <= MAX_ODDS
-            if ok:
-                picks.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(r["boat"]),
-                              "prob": r["prob"], "odds": r["odds"], "ev": r["ev"], "model_ev": r["model_ev"],
-                              "stake": UNIT})
-    for c in cands:
-        if c["kind"] == "win":
-            continue
-        nums = tuple(int(x) for x in re.split(r"[-=]", c["combo"]))
-        mp = model_tables[c["kind"]].get(nums if c["kind"] == "exacta" else tuple(sorted(nums)), 0.0)
-        c["model_prob"] = round(mp, 4)
-        c["need_odds"] = round(max(EV_MIN / c["prob"], MODEL_EV_MIN / mp if mp else 999), 1)
-        o = odds.get((c["kind"], c["combo"]))
-        if o is None:
-            continue
-        c.update(odds=o, ev=round(c["prob"] * o, 3), model_ev=round(mp * o, 3))
-        if race.before and c["ev"] >= EV_MIN and c["model_ev"] >= MODEL_EV_MIN and o <= MAX_ODDS:
-            picks.append({**c, "stake": UNIT})
-    upset = model_win[1] < UPSET_TH
-    gap = max((abs(model_win[b] - market_win[b]) for b in market_win), default=0.0)
-    if market_ok and gap >= GAP_WARN:
-        far = max(market_win, key=lambda b: abs(model_win[b] - market_win[b]))
-        warnings.append(f"モデルと市場の見方が大きく食い違っています({far}号艇: モデル{model_win[far]:.0%}・"
-                        f"市場{market_win[far]:.0%})。モデルが見落としている事情があるかもしれないので、"
-                        "このレースは買わずに記録のみにします")
-    notes = []
-    if race.before and upset and not market_ok:
-        notes.append("荒れ狙いの対象ですが、単勝オッズ(tan)が使えないため買い目を決められません")
-    elif race.before and upset:
-        have = {(p["kind"], p["combo"]) for p in picks}
-        top = max(model_win, key=model_win.get)
-        up = []
-        tan_o = race.tan[top - 1]
-        ev = probs.win[top] * tan_o
-        if ev >= UPSET_WIN_MIN_EV:
-            up.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(top),
-                       "prob": round(probs.win[top], 4), "model_prob": round(model_win[top], 4), "odds": tan_o,
-                       "ev": round(ev, 3), "stake": UNIT, "rule": "荒れ狙い"})
-        else:
-            notes.append(f"単勝{top}はオッズ{tan_o}で期待値{ev:.2f}({UPSET_WIN_MIN_EV}未満)なので外しました")
-        blend_ex = probs.exacta()
-        ex = sorted(((k, v) for k, v in model_tables["exacta"].items() if 1 not in k), key=lambda kv: -kv[1])
-        for (a_, b_), mp in ex[:UPSET_EXACTA]:
-            combo = f"{a_}-{b_}"
-            bp = blend_ex.get((a_, b_), mp)
-            o = odds.get(("exacta", combo))
-            if o is not None and bp * o < UPSET_MIN_EV:
-                notes.append(f"2連単{combo}はオッズ{o}で期待値{bp * o:.2f}(1.0未満)なので外しました")
-                continue
-            up.append({"kind": "exacta", "code": "2t", "label": "2連単", "combo": combo, "prob": round(bp, 4),
-                       "model_prob": round(mp, 4), "odds": o, "ev": round(bp * o, 3) if o else None,
-                       "need_odds": round(UPSET_MIN_EV / bp, 1), "stake": UNIT, "rule": "荒れ狙い"})
-        picks = [p for p in up if (p["kind"], p["combo"]) not in have] + picks
-    order_k = {"win": 0, "exacta": 1, "quinella": 2, "trio": 3}
-    picks.sort(key=lambda p: order_k[p["kind"]])
-    picks = picks[:MAX_BETS_PER_RACE]
-
     res = {
         "protocol_version": PROTOCOL_VERSION, "model": model_name,
         "hd": hd, "jcd": race.jcd, "venue": VENUES[race.jcd], "rno": race.rno, "deadline": race.deadline,
         "inputs": {k: q.get(k) for k in ("grade", "win", "win2", "local", "motor", "boat", "st", "f",
-                                         "ex", "course", "wind", "wave", "wx_r", "tan", "odds_at", "odds") if q.get(k)},
+                                         "ex", "course", "wind", "wave", "wx_r", "tan", "odds_at", "odds",
+                                         "tan_ok", "exacta") if q.get(k)},
         "warnings": warnings,
         "exhibition_ready": race.before is not None, "market_used": market_ok,
+        "model_weight": round(weight, 3),
         "win_prob": {b: round(p, 3) for b, p in probs.win.items()},
         "model_win_prob": {b: round(p, 3) for b, p in model_win.items()},
         "market_win_prob": {b: round(p, 3) for b, p in market_win.items()},
         "win_eval": win_eval,
-        "candidates": [c for c in cands if c["kind"] != "win"],
         "upset_target": upset, "boat1_model_prob": round(model_win[1], 3), "notes": notes,
         "model_market_gap": round(gap, 3),
-        "rule": f"荒れ狙い: モデルの1号艇の1着確率が{int(UPSET_TH * 100)}%未満のレースだけ、モデル1番手の単勝と"
-                f"1号艇抜きの2連単上位{UPSET_EXACTA}点を買う(市場と混ぜた確率×オッズが単勝は{UPSET_WIN_MIN_EV}、2連単は{UPSET_MIN_EV}未満なら外す。"
-                f"モデルと市場が{int(GAP_WARN * 100)}ポイント以上食い違うときは買わずに記録のみ)。ほかに、確率×オッズ≥{EV_MIN}"
-                f"かつモデル単独≥{MODEL_EV_MIN}(単勝はモデル確率−市場確率≥{WIN_EDGE_MIN})の買い目も買う",
+        "rule": f"荒れ狙い: モデルの1号艇の1着確率が{int(UPSET_TH * 100)}%未満のレースで、モデル1番手の単勝と"
+                f"1号艇抜きの2連単上位{UPSET_EXACTA}点(混合確率×オッズが単勝は{UPSET_WIN_MIN_EV}、2連単は{UPSET_MIN_EV}以上のもの)。"
+                f"ほかに、混合確率×オッズ≥{EV_MIN}かつモデル単独≥{MODEL_EV_MIN}の買い目。"
+                f"混合のモデルの重みは{MODEL_WEIGHT}で、食い違いが{int(GAP_FULL * 100)}〜{int(GAP_ZERO * 100)}ポイントの間で"
+                f"{MIN_MODEL_WEIGHT}まで連続的に下げる。判定は decision_code で見ること",
     }
     spent = store.spent_on(hd, exclude=[(race.jcd, race.rno)])
     cost = UNIT * len(picks)
-    final = race.before is not None
     if not race.before:
         picks = []
         if model_win[1] >= UPSET_SKIP_EARLY:
-            decision = "見送り(1号艇が強く、荒れ狙いの対象外の見込み)"
+            code, decision = "out_of_scope", "見送り(1号艇が強く、荒れ狙いの対象外の見込み)"
             res["next"] = "このレースは展示を待たずに飛ばしてかまいません。次のレースへ。"
         else:
-            decision = "展示待ち(荒れ狙いの対象になるかもしれない)"
-            res["next"] = ("展示航走の後に、展示タイム(ex)・進入コース(course)・単勝オッズ(tan、締切5分前ごろ)を"
-                           "入れて開き直してください。")
+            code, decision = "waiting_exhibition", "展示待ち(荒れ狙いの対象になるかもしれない)"
+            res["next"] = ("締切5分前ごろに、展示タイム(ex)・進入コース(course)・風・波・wx_r・単勝オッズ(tan)・"
+                           "odds_at を入れて開き直してください。")
     elif stop:
-        decision, picks = "判定停止(入力の確認が必要)", []
+        code, decision, picks = "stopped", "判定停止(入力の確認が必要)", []
         res["next"] = stop
-    elif not picks:
-        decision = "見送り"
-    elif market_ok and gap >= GAP_WARN:
-        decision = "記録のみ(モデルと市場の食い違いが大きいため購入しない)"
-        res["paper_picks"] = picks
+    elif pending and q.get("exacta") != "skip":
+        code, decision = "need_exacta_odds", "オッズ待ち(2連単のオッズを入れて開き直す)"
+        res["pending_picks"] = picks + pending
+        res["next"] = ("pending_picks の2連単のオッズを読み、同じURLに odds=" +
+                       ",".join(f"2t:{p['combo']}:12.0" for p in pending) +
+                       " の形で付けて開き直してください(need_odds がその点を買ってよい最低のオッズ)。"
+                       "2連単のオッズが読めないときは exacta=skip を付けて開き直すと、2連単なしで判定します。")
         picks = []
+    elif not picks and std_picks:
+        code, decision = "record_gap", "記録のみ(モデルと市場の食い違いで重みを下げたため購入しない)"
+        res["paper_picks"] = std_picks
+    elif not picks:
+        code, decision = "skip", "見送り"
     elif spent + cost > DAILY_BUDGET:
-        decision = f"記録のみ(予算オーバーのため購入しない。今日はすでに{spent}円)"
+        code, decision = "record_budget", f"記録のみ(予算オーバーのため購入しない。今日はすでに{spent}円)"
         res["paper_picks"] = picks
         picks = []
     else:
-        decision = "買う"
-    if final and race.deadline:
+        code, decision = "buy", "買う"
+    if pending and q.get("exacta") == "skip":
+        notes.append("2連単はオッズが読めなかったので買いません(" + "、".join(p["combo"] for p in pending) + ")")
+    if race.before and race.deadline and code != "need_exacta_odds":
         store.save_picks(hd, race.jcd, race.rno, race.deadline,
                          [{"kind": p["kind"], "combo": p["combo"], "stake": p["stake"], "odds": p["odds"],
                            "prob": p["prob"], "ev": p["ev"]} for p in picks], now_iso)
-    res.update(decision=decision, picks=picks, spent_today=spent + (cost if decision == "買う" else 0),
-               daily_budget=DAILY_BUDGET)
+    res.update(decision_code=code, decision=decision, picks=picks,
+               spent_today=spent + (cost if code == "buy" else 0), daily_budget=DAILY_BUDGET)
     res["summary"] = (f"{res['venue']}{race.rno}R: " + ("、".join(
         f"{p['label']} {p['combo']} {p['stake']}円" + (f"(オッズ{p['odds']})" if p.get("odds") else "")
-        for p in picks)
-        if decision == "買う" else decision) + (f"(警告{len(warnings)}件)" if warnings else ""))
+        for p in picks) if code == "buy" else decision) + (f"(警告{len(warnings)}件)" if warnings else ""))
     res["call_no"] = store.race_status(hd, race.jcd, race.rno)["calls"] + 1
     store.log_prediction({
         "created_at": now_iso, "hd": hd, "jcd": race.jcd, "rno": race.rno, "deadline": race.deadline,

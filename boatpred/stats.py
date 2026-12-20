@@ -34,7 +34,7 @@ def category_of(p: dict) -> str:
     d = p.get("decision") or ""
     for key, label in (("買う", "buy"), ("記録のみ(予算", "record_budget"), ("記録のみ", "record_gap"),
                        ("取り消し", "cancelled"), ("判定停止", "stopped"), ("見送り(1号艇", "out_of_scope"),
-                       ("展示待ち", "waiting"), ("見送り", "skip")):
+                       ("展示待ち", "waiting"), ("オッズ待ち", "waiting_odds"), ("見送り", "skip")):
         if d.startswith(key):
             return label
     return "other"
@@ -42,7 +42,7 @@ def category_of(p: dict) -> str:
 
 CATEGORY_JA = {"buy": "買う", "record_budget": "記録のみ(予算オーバー)", "record_gap": "記録のみ(食い違い)",
                "cancelled": "取り消し", "stopped": "判定停止", "out_of_scope": "対象外の見込み",
-               "waiting": "展示待ちのまま", "skip": "見送り", "other": "その他"}
+               "waiting": "展示待ちのまま", "waiting_odds": "2連単オッズ待ちのまま", "skip": "見送り", "other": "その他"}
 
 
 def _pick_result(p: dict) -> tuple[int, int, int] | None:

@@ -129,3 +129,17 @@ def test_status():
     assert c.get(WEAK).json()["call_no"] == 2
     s1 = c.get("/api/m/status?hd=20261215&jcd=24&rno=12").json()
     assert s1["judged"] and s1["calls"] == 2 and s1["latest"]["decision"] and not s1["result_recorded"]
+
+
+def test_cancel_removes_budget_and_picks():
+    c = TestClient(app)
+    r = c.get(WEAK).json()
+    assert r["decision"] == "買う" and store.spent_on("20261215") > 0
+    x = c.get("/api/m/cancel?hd=20261215&jcd=24&rno=12&reason=締切に間に合わず").json()
+    assert x["decision_code"] == "cancelled" and x["spent_today"] == 0
+    st = c.get("/api/m/status?hd=20261215&jcd=24&rno=12").json()
+    assert st["latest"]["decision"].startswith("取り消し")
+    c.get("/api/m/result?hd=20261215&jcd=24&rno=12&order=2-1-3-4-5-6&t1=2:400")
+    rep = c.get("/api/report").json()
+    assert rep["rule_result"]["all"]["races"] == 0 and rep["picks"]["bets"] == 0
+    assert rep["races_with_result"] == 1

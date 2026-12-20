@@ -167,6 +167,8 @@ def _manual(request: Request, fn):
             return manual.run(q, service.today_hd(), service.now_jst().isoformat())
         if fn == "status":
             return manual.status(q)
+        if fn == "cancel":
+            return manual.cancel(q, service.now_jst().isoformat())
         return manual.settle(q)
     except manual.InputError as e:
         return {"error": str(e), "help": "/muse に使い方があります"}
@@ -188,6 +190,12 @@ def page_manual(request: Request):
 def api_manual_status(request: Request):
     """そのレースを判定済みか・結果を記録済みか。例: ?hd=20261216&jcd=14&rno=4"""
     return _manual(request, "status")
+
+
+@app.get("/api/m/cancel", dependencies=[Depends(check_key)])
+def api_manual_cancel(request: Request):
+    """「買う」判定のあと取りこぼしたレースの買い目と予算を取り消す。例: ?hd=20261218&jcd=13&rno=2&reason=取りこぼし"""
+    return _manual(request, "cancel")
 
 
 @app.get("/api/m/result", dependencies=[Depends(check_key)])

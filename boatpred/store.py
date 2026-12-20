@@ -199,3 +199,20 @@ def race_status(hd: str, jcd: str, rno: int) -> dict:
             "history": [{"created_at": r[0], "decision": r[1]} for r in rows],
             "result_recorded": bool(res), "finish": json.loads(res[0][0]) if res else None,
             "payouts": json.loads(res[0][1]) if res and res[0][1] else None}
+
+
+def delete_picks(hd: str, jcd: str, rno: int, include_settled: bool = False) -> None:
+    execute("DELETE FROM picks WHERE hd=? AND jcd=? AND rno=?" + ("" if include_settled else " AND settled=0"),
+            (hd, jcd, rno))
+
+
+def recent_race_prediction(hd: str, jcd: str, rno: int) -> dict:
+    cols = ["deadline", "model", "inputs", "win_prob", "model_win_prob", "odds"]
+    rows = query(f"SELECT {', '.join(cols)} FROM predictions WHERE hd=? AND jcd=? AND rno=? ORDER BY id DESC LIMIT 1",
+                 (hd, jcd, rno))
+    if not rows:
+        return {}
+    d = dict(zip(cols, rows[0]))
+    for k in ("inputs", "win_prob", "model_win_prob", "odds"):
+        d[k] = json.loads(d[k] or "null")
+    return d

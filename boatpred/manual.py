@@ -418,6 +418,31 @@ def status(q: dict) -> dict:
             **store.race_status(hd, jcd, rno)}
 
 
+def cancel(q: dict, now_iso: str) -> dict:
+    """「買う」と判定したあと取りこぼした(買わなかった)レースの買い目と予算を取り消す。"""
+    hd = q.get("hd", "")
+    jcd = (q.get("jcd") or "").zfill(2)
+    rno = int(q.get("rno", "0") or 0)
+    if not (re.fullmatch(r"\d{8}", hd) and jcd in VENUES and 1 <= rno <= 12):
+        raise InputError("hd(日付8桁)・jcd・rno が必要です")
+    reason = (q.get("reason") or "取りこぼし")[:100]
+    st = store.race_status(hd, jcd, rno)
+    if not st["judged"]:
+        raise InputError("このレースの判定の記録がありません")
+    settled = bool(store.query("SELECT 1 FROM picks WHERE hd=? AND jcd=? AND rno=? AND settled=1", (hd, jcd, rno)))
+    if settled and q.get("force") != "1":
+        raise InputError("このレースは結果を記録済みです。実際には買っていなかったなら force=1 を付けて取り消してください")
+    last = store.recent_race_prediction(hd, jcd, rno)
+    store.delete_picks(hd, jcd, rno, include_settled=settled)
+    store.log_prediction({
+        "created_at": now_iso, "hd": hd, "jcd": jcd, "rno": rno, "deadline": last.get("deadline", ""),
+        "source": "muse", "model": last.get("model", ""), "inputs": last.get("inputs"),
+        "win_prob": last.get("win_prob"), "model_win_prob": last.get("model_win_prob"), "odds": last.get("odds"),
+        "decision": f"取り消し({reason})", "picks": [], "warnings": []})
+    return {"protocol_version": PROTOCOL_VERSION, "decision_code": "cancelled",
+            "cancelled": f"{hd} {VENUES[jcd]}{rno}R", "spent_today": store.spent_on(hd)}
+
+
 def settle(q: dict) -> dict:
     """結果の払戻金を記録する。t2=4-5:3850&f2=4=5:1730&f3=3=4=5:2640(100円あたり)"""
     hd = q.get("hd", "")

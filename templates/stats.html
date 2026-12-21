@@ -7,6 +7,7 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <h1>答え合わせ</h1>
 <p>記録したレース: {{ s.races_logged }}(結果あり {{ s.races_with_result }})/ 保存先: {{ s.storage }}</p>
 <p>判定の内訳: {% for k, v in s.decision_counts.items() %}{{ k }} {{ v }}件{% if not loop.last %} / {% endif %}{% endfor %}<br>
+<b>判定したのに結果が未記録のレース(今日より前): {{ s.results_missing }}件</b>{% if s.results_missing_races %}({{ s.results_missing_races|join("、") }}){% endif %}<br>
 市場と比べられるレース: {{ s.races_with_market }}(うち確定オッズあり {{ s.final_odds_recorded }})</p>
 <h2>1着確率の当たり具合</h2>
 <table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th><th>単勝の回収率</th></tr>
@@ -25,11 +26,12 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <tr><td>{{ label }}</td><td>{{ s.accuracy[k].log_loss }}</td><td>{{ s.accuracy[k].brier }}</td></tr>{% endfor %}</table>{% endif %}
 <h2>食い違いの大きさ別</h2>
 <p>モデルと市場の1着確率の差(6艇のうち最大)で分けたものです。「本命の的中」は、確率が一番高い艇が1着だった割合です。</p>
-<table><tr><th>食い違い</th><th>レース</th><th>モデルの本命</th><th>市場の本命</th><th>買い目ありのレース</th><th>的中レース</th><th>回収率</th></tr>
+<table><tr><th>食い違い</th><th>レース</th><th>モデルの本命</th><th>市場の本命</th><th>買い目ありのレース</th><th>的中レース</th><th>回収率</th><th>うち買う: レース/回収率</th><th>うち記録のみ: レース/回収率</th></tr>
 {% for g in s.by_gap %}<tr><td>{{ g.band }}</td><td>{{ g.races }}</td>
 <td>{% if g.model_top_hit is not none %}{{ (g.model_top_hit*100)|round(1) }}%{% else %}-{% endif %}</td>
 <td>{% if g.market_top_hit is not none %}{{ (g.market_top_hit*100)|round(1) }}%{% else %}-{% endif %}</td>
-<td>{{ g.pick_races }}</td><td>{{ g.pick_hit_races }}</td><td>{% if g.roi is not none %}{{ (g.roi*100)|round(1) }}%{% else %}-{% endif %}</td></tr>{% endfor %}
+<td>{{ g.pick_races }}</td><td>{{ g.pick_hit_races }}</td><td>{% if g.roi is not none %}{{ (g.roi*100)|round(1) }}%{% else %}-{% endif %}</td>
+{% for k in ["buy", "paper"] %}<td>{{ g[k].races }} / {% if g[k].roi is not none %}{{ (g[k].roi*100)|round(1) }}%{% else %}-{% endif %}</td>{% endfor %}</tr>{% endfor %}
 </table>
 <h2>判定の種類別・場別の成績(買い目があったレース)</h2>
 {% for title, rows in [("判定の種類別", s.by_decision), ("場別", s.by_venue)] %}

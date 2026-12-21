@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import store
 from .model import Probabilities, plackett_luce, predict, staged_probs, trained
@@ -57,6 +57,8 @@ class ManualRace:
     entries: list[Entry]
     before: BeforeInfo | None
     tan: list[float | None] | None
+    absent: list[int] = field(default_factory=list)
+    pred_before: BeforeInfo | None = None
 
 
 def parse_params(q: dict) -> ManualRace:
@@ -91,7 +93,17 @@ def parse_params(q: dict) -> ManualRace:
             tilt={}, start_course={i + 1: c for i, c in enumerate(course)} if course else {},
             start_st={}, weather={"風速": q.get("wind", ""), "波高": q.get("wave", "")})
     tan = _list(q.get("tan"), "tan(単勝オッズ)")
-    return ManualRace(jcd, rno, (q.get("dl") or "").strip(), entries, before, tan)
+    absent = sorted({int(x) for x in re.findall(r"[1-6]", q.get("absent") or "")})
+    for name in ("win", "tan", "ex"):
+        for i, v in enumerate(re.split(r"[,、\s]+", (q.get(name) or "").strip())):
+            if v.strip() in ("欠", "欠場") and i < 6:
+                absent = sorted(set(absent) | {i + 1})
+    pred_before = before
+    if before is None and (q.get("wind") or q.get("wave")):
+        # 展示前でも気象が分かれば予想に使う(展示タイムとコースは空のまま)
+        pred_before = BeforeInfo(exhibition_time={}, tilt={}, start_course={}, start_st={},
+                                 weather={"風速": q.get("wind", ""), "波高": q.get("wave", "")})
+    return ManualRace(jcd, rno, (q.get("dl") or "").strip(), entries, before, tan, absent, pred_before)
 
 
 def model_weight(gap: float) -> float:
@@ -106,7 +118,7 @@ def model_weight(gap: float) -> float:
 def blended_probs(race: ManualRace, weight: float = MODEL_WEIGHT, model=None) -> tuple[Probabilities, dict[int, float]]:
     """モデルの1着確率と単勝オッズから読む市場の1着確率を混ぜ、それを強さにして着順確率を出す。"""
     if model is None:
-        model, _, _ = predict(race.jcd, race.entries, race.before)
+        model, _, _ = predict(race.jcd, race.entries, race.pred_before)
     model_win = dict(model.win)
     if race.tan and all(t and t > 0 for t in race.tan):
         inv = [1 / t for t in race.tan]
@@ -159,10 +171,10 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-20.1"
+PROTOCOL_VERSION = "2026-12-22.1"
 
 # 判定の基準(期待値ベース)
-EV_MIN = 1.10          # ブレンド確率 × オッズ の下限
+EV_MIN = 1.15          # 混合確率 × オッズ の下限
 MODEL_EV_MIN = 1.25    # モデル単独の確率 × オッズ の下限(市場より明らかに高く見ているときだけ)
 WIN_EDGE_MIN = 0.05    # 単勝: モデルの1着確率 − 市場の1着確率 の下限
 TAN_TOTAL_RANGE = (1.15, 1.40)  # 単勝の払戻率80%なら逆数の合計は約1.25〜1.3
@@ -172,8 +184,8 @@ TAN_TOTAL_RANGE = (1.15, 1.40)  # 単勝の払戻率80%なら逆数の合計は�
 UPSET_TH = 0.25        # モデルの1号艇の1着確率がこれ未満のレースが対象
 UPSET_SKIP_EARLY = 0.40  # 展示前の時点でこれ以上なら、対象外の見込みなので読み進めなくてよい
 UPSET_EXACTA = 2       # 1号艇を含まない2連単を上位から何点
-UPSET_MIN_EV = 1.0     # 荒れ狙いの2連単: ブレンド確率×オッズがこれ未満の点は外す
-UPSET_WIN_MIN_EV = 1.10  # 荒れ狙いの単勝: ブレンド確率×オッズがこれ未満なら外す
+UPSET_MIN_EV = 1.10    # 荒れ狙いの2連単: 混合確率×オッズがこれ未満の点は外す
+UPSET_WIN_MIN_EV = 1.15  # 荒れ狙いの単勝: 混合確率×オッズがこれ未満なら外す
 GAP_WARN = 0.20        # モデルと市場の1着確率がこれ以上食い違う艇があれば警告する
 GAP_FULL = 0.10        # 食い違いがこれ以下ならモデルの重みはそのまま(MODEL_WEIGHT)
 GAP_ZERO = 0.30        # 食い違いがこれ以上ならモデルの重みは最小(MIN_MODEL_WEIGHT)。間は連続的に下げる
@@ -227,34 +239,40 @@ def validate(race: ManualRace, q: dict) -> tuple[list[str], bool, str]:
                 warn.append(f"単勝オッズは締切の{before}分前の値です。締切が近づくと大きく動くことがあるので、"
                             "締切5分前ごろに読み直してください")
     market_ok = False
-    if race.before and not race.tan:
+    absent = race.absent
+    if race.before and not race.tan and not absent:
         stop = stop or "単勝オッズ(tan)がないため判定できません。締切5分前ごろの単勝オッズを入れて開き直してください"
-    elif race.tan:
+    elif race.tan or absent:
         raw = q.get("tan") or ""
-        tan = race.tan
+        tan = race.tan or [None] * 6
         reason = ""
-        if "欠" in raw:
-            reason = "欠場の艇があります。このレースは判定に使わないでください"
+        if "欠" in raw or absent:
+            who = ",".join(map(str, absent)) if absent else "?"
+            reason = f"欠場の艇があります({who}号艇)。このレースは判定に使わないでください"
         elif any(t is None or t <= 0 for t in tan):
-            reason = "単勝オッズに 0.0 や空欄があります"
+            bad = [f"{i + 1}号艇={'空欄' if t is None else t}" for i, t in enumerate(tan) if t is None or t <= 0]
+            reason = f"単勝オッズに 0.0 や空欄があります({', '.join(bad)})"
         elif any(t <= 1.0 for t in tan):
-            reason = "単勝オッズに 1.0 以下の値があります(読み取りの誤りの可能性が高い)"
+            bad = [f"{i + 1}号艇={t}" for i, t in enumerate(tan) if t <= 1.0]
+            reason = f"単勝オッズに 1.0 以下の値があります({', '.join(bad)}。読み取りの誤りの可能性が高い)"
         else:
             vals = [round(t, 1) for t in tan]
-            if max(vals.count(v) for v in vals) >= 3:
-                reason = "単勝オッズに同じ値が3艇以上並んでいます(読み取りの誤りの可能性が高い)"
+            same = {v: [i + 1 for i, x in enumerate(vals) if x == v] for v in vals if vals.count(v) >= 2}
+            desc = "、".join(f"{v}が{'・'.join(map(str, bs))}号艇" for v, bs in same.items())
+            if any(len(bs) >= 3 for bs in same.values()):
+                reason = f"単勝オッズに同じ値が3艇以上並んでいます({desc}。読み取りの誤りの可能性が高い)"
             else:
                 total = sum(1 / t for t in tan)
                 if not (TAN_TOTAL_RANGE[0] <= total <= TAN_TOTAL_RANGE[1]):
-                    reason = (f"単勝オッズ全体の釣り合いが不自然です(逆数の合計 {total:.2f}、ふつうは1.25〜1.3)。"
-                              "艇番との対応や読み取り位置を確認してください")
+                    implied = ", ".join(f"{i + 1}号艇={t}({1 / t:.0%})" for i, t in enumerate(tan))
+                    reason = (f"単勝オッズ全体の釣り合いが不自然です(逆数の合計 {total:.2f}、ふつうは1.25〜1.3。"
+                              f"{'大きすぎる: どこかの値が小さすぎる' if total > TAN_TOTAL_RANGE[1] else '小さすぎる: どこかの値が大きすぎる'}。"
+                              f"読んだ値: {implied})。艇番との対応や読み取り位置を確認してください")
+                elif same and q.get("tan_ok") != "1":
+                    reason = (f"単勝オッズに同じ値が2艇あります({desc})。読み直して本当に同じ値なら、"
+                              "tan_ok=1 を付けて開き直してください")
                 else:
                     market_ok = True
-                    dup = sorted({v for v in vals if vals.count(v) == 2})
-                    if dup and q.get("tan_ok") != "1":
-                        market_ok = False
-                        reason = (f"単勝オッズに同じ値({', '.join(map(str, dup))})が2艇あります。読み直して本当に同じ値なら、"
-                                  "tan_ok=1 を付けて開き直してください")
         if reason:
             warn.append(reason)
             if race.before:
@@ -327,10 +345,26 @@ def select(race: ManualRace, probs: Probabilities, model_win: dict, model_tables
 
 def run(q: dict, hd: str, now_iso: str) -> dict:
     race = parse_params(q)
+    if race.absent:
+        # 欠場があるレースは判定に使わない(確率もオッズも6艇そろわないため)
+        decision = f"見送り(欠場あり: {','.join(map(str, race.absent))}号艇)"
+        res = {"protocol_version": PROTOCOL_VERSION, "hd": hd, "jcd": race.jcd, "venue": VENUES[race.jcd],
+               "rno": race.rno, "deadline": race.deadline, "decision_code": "withdrawn", "decision": decision,
+               "picks": [], "warnings": [], "notes": [],
+               "next": "欠場のあるレースは判定しません。結果の記録だけしてください。",
+               "inputs": {k: v for k, v in q.items() if k != "key"}}
+        if race.deadline:
+            store.save_picks(hd, race.jcd, race.rno, race.deadline, [], now_iso)
+        res["call_no"] = store.race_status(hd, race.jcd, race.rno)["calls"] + 1
+        store.log_prediction({"created_at": now_iso, "hd": hd, "jcd": race.jcd, "rno": race.rno,
+                              "deadline": race.deadline, "source": "muse", "model": "", "inputs": res["inputs"],
+                              "win_prob": {}, "model_win_prob": {}, "odds": {"tan": None, "tan_raw": q.get("tan")},
+                              "decision": decision, "picks": [], "warnings": []})
+        return res
     warnings, market_ok, stop = validate(race, q)
     if not market_ok:
         race.tan = None  # 怪しいオッズは確率のブレンドにも使わない
-    model_probs, _, model_name = predict(race.jcd, race.entries, race.before)
+    model_probs, _, model_name = predict(race.jcd, race.entries, race.pred_before)
     model_win = dict(model_probs.win)
     odds = {}
     for k, v in parse_odds(q.get("odds")).items():
@@ -417,7 +451,16 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         picks = []
     elif not picks and std_picks:
         code, decision = "record_gap", "記録のみ(モデルと市場の食い違いで重みを下げたため購入しない)"
+        adj_ex = probs.exacta()
+        for p in std_picks:  # 標準の重み(0.5)での期待値 ev と、下げた重みでの期待値 ev_at_weight の両方を返す
+            ap = probs.win[int(p["combo"])] if p["kind"] == "win" else \
+                adj_ex.get(tuple(int(x) for x in p["combo"].split("-")), 0.0)
+            p["prob_at_weight"] = round(ap, 4)
+            p["ev_at_weight"] = round(ap * p["odds"], 3) if p.get("odds") else None
+            p["weight_used_for_ev"] = MODEL_WEIGHT
         res["paper_picks"] = std_picks
+        res["next"] = (f"記録のみです。paper_picks の ev は標準の重み{MODEL_WEIGHT}での期待値、ev_at_weight は"
+                       f"このレースの重み{weight:.2f}での期待値です(後者が基準に届かないので購入しない)。結果は記録してください。")
     elif not picks:
         code, decision = "skip", "見送り"
     elif spent + cost > DAILY_BUDGET:
@@ -442,7 +485,8 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         "created_at": now_iso, "hd": hd, "jcd": race.jcd, "rno": race.rno, "deadline": race.deadline,
         "source": "muse", "model": model_name, "inputs": res["inputs"], "win_prob": res["win_prob"],
         "model_win_prob": res["model_win_prob"],
-        "odds": {"tan": race.tan, "combos": {f"{k[0]}:{k[1]}": v for k, v in odds.items()}},
+        "odds": {"tan": race.tan, "tan_raw": q.get("tan"), "odds_at": q.get("odds_at"),
+                 "combos": {f"{k[0]}:{k[1]}": v for k, v in odds.items()}},
         "decision": decision, "picks": picks or res.get("paper_picks", []), "warnings": warnings})
     return res
 

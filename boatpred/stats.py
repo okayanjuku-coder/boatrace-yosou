@@ -7,6 +7,11 @@ from collections import defaultdict
 from . import store
 from .parse import VENUES
 
+
+def store_today() -> str:
+    from .service import today_hd
+    return today_hd()
+
 BANDS = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5), (0.5, 0.6), (0.6, 0.7),
          (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
 GAP_BANDS = [(0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 1.01)]
@@ -33,15 +38,15 @@ def stage_of(p: dict) -> str:
 def category_of(p: dict) -> str:
     d = p.get("decision") or ""
     for key, label in (("買う", "buy"), ("記録のみ(予算", "record_budget"), ("記録のみ", "record_gap"),
-                       ("取り消し", "cancelled"), ("判定停止", "stopped"), ("見送り(1号艇", "out_of_scope"),
+                       ("取り消し", "cancelled"), ("見送り(欠場", "withdrawn"), ("判定停止", "stopped"), ("見送り(1号艇", "out_of_scope"),
                        ("展示待ち", "waiting"), ("オッズ待ち", "waiting_odds"), ("見送り", "skip")):
         if d.startswith(key):
             return label
     return "other"
 
 
-CATEGORY_JA = {"buy": "買う", "record_budget": "記録のみ(予算オーバー)", "record_gap": "記録のみ(食い違い)",
-               "cancelled": "取り消し", "stopped": "判定停止", "out_of_scope": "対象外の見込み",
+CATEGORY_JA = {"buy": "買う", "record_budget": "記録のみ(予算オーバー)", "record_gap": "記録のみ(食い違いで重みを下げた/旧版の食い違い)",
+               "cancelled": "取り消し", "withdrawn": "欠場で見送り", "stopped": "判定停止", "out_of_scope": "対象外の見込み",
                "waiting": "展示待ちのまま", "waiting_odds": "2連単オッズ待ちのまま", "skip": "見送り", "other": "その他"}
 
 
@@ -132,13 +137,16 @@ def by_gap(done: list[dict]) -> list[dict]:
         n = len(rows)
         mh = sum(max(p["model_win_prob"], key=lambda b: p["model_win_prob"][b]) == str(p["finish"][0]) for p in rows)
         kh = sum((lambda mk: max(mk, key=mk.get))(market_of(p)) == str(p["finish"][0]) for p in rows)
-        agg = _agg(rows, lambda p: "all")
-        a = agg[0] if agg else {"races": 0, "hit_races": 0, "stake": 0, "payout": 0, "roi": None}
+        agg = {r["key"]: r for r in _agg(rows, lambda p: "paper" if (p["decision"] or "").startswith("記録のみ") else "buy")}
+        empty = {"races": 0, "hit_races": 0, "stake": 0, "payout": 0, "roi": None}
+        a = _agg(rows, lambda p: "all")
+        a = a[0] if a else empty
         out.append({"band": f"{int(lo*100)}〜{min(int(hi*100), 100)}pt", "races": n,
                     "model_top_hit": round(mh / n, 3) if n else None,
                     "market_top_hit": round(kh / n, 3) if n else None,
                     "pick_races": a["races"], "pick_hit_races": a["hit_races"], "stake": a["stake"],
-                    "payout": a["payout"], "roi": a["roi"]})
+                    "payout": a["payout"], "roi": a["roi"],
+                    "buy": agg.get("buy", empty), "paper": agg.get("paper", empty)})
     return out
 
 
@@ -157,13 +165,17 @@ def report() -> dict:
     def fmt(r):
         return {"races": r[0], "stake": r[1], "payout": r[2], "hit_races": r[3],
                 "roi": round(r[2] / r[1], 3) if r[1] else None}
+    unrecorded = [f"{p['hd']} {VENUES.get(p['jcd'], p['jcd'])}{p['rno']}R" for p in preds
+                  if not p["finish"] and p["hd"] < store_today()]
     counts = defaultdict(int)
     for p in preds:
         counts[category_of(p)] += 1
     return {
         "storage": store.backend(),
         "races_logged": len(preds), "races_with_result": len(done),
+        "results_missing": len(unrecorded), "results_missing_races": unrecorded[-50:],
         "races_with_market": sum(1 for p in done if market_of(p)),
+        "races_with_judgment_odds": sum(1 for p in done if _market((p.get("odds") or {}).get("tan"))),
         "final_odds_recorded": sum(1 for p in done if _market((p.get("payouts") or {}).get("_tan"))),
         "decision_counts": {CATEGORY_JA[k]: v for k, v in sorted(counts.items())},
         "calibration": calibration(done),

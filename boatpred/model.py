@@ -172,6 +172,22 @@ def staged_probs(strength: dict[int, float], lam2: float, lam3: float) -> Probab
     return Probabilities(p1, tri)
 
 
+# 高確率帯の再較正。2025年の公式データで、1着確率が CALIB_KNEE を超える分を k 倍に縮める k を学習した
+# (展示前 k=0.72、展示後 k=0.877)。2026年の検証データでも対数損失がわずかに改善した。tools/calib2.py を参照
+CALIB_KNEE = 0.7
+CALIB_K = {"early": 0.72, "full": 0.877}
+
+
+def calibrate(p1: dict[int, float], k: float) -> dict[int, float]:
+    """KNEE を超える艇の確率を縮め、減らした分を残りの艇に元の比で配る。"""
+    top = {b: CALIB_KNEE + (p - CALIB_KNEE) * k for b, p in p1.items() if p > CALIB_KNEE}
+    if not top:
+        return p1
+    rest = {b: p for b, p in p1.items() if b not in top}
+    scale = (1 - sum(top.values())) / sum(rest.values()) if rest else 1.0
+    return {**top, **{b: p * scale for b, p in rest.items()}}
+
+
 def predict_trained(jcd: str, entries: list[Entry], before: BeforeInfo | None,
                     wind: float = 0, wave: float = 0) -> tuple[Probabilities, dict[int, int]]:
     w = trained()
@@ -184,6 +200,12 @@ def predict_trained(jcd: str, entries: list[Entry], before: BeforeInfo | None,
     } for e in sorted(entries, key=lambda x: x.boat)], wind=wind, wave=wave)
     strength = {e.boat: sum(b * x for b, x in zip(w["beta"], row))
                 for e, row in zip(sorted(entries, key=lambda x: x.boat), rows)}
+    m = max(strength.values())
+    ex = {b: math.exp(v - m) for b, v in strength.items()}
+    tot = sum(ex.values())
+    stage = "full" if before and before.exhibition_time else "early"
+    p1 = calibrate({b: v / tot for b, v in ex.items()}, CALIB_K[stage])
+    strength = {b: math.log(max(p, 1e-9)) for b, p in p1.items()}
     return staged_probs(strength, w["lam2"], w["lam3"]), course
 
 

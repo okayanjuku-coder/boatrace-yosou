@@ -59,6 +59,9 @@ class ManualRace:
     tan: list[float | None] | None
     absent: list[int] = field(default_factory=list)
     pred_before: BeforeInfo | None = None
+    missing: list[int] = field(default_factory=list)
+    stop_code: str = ""
+    recover: str = ""
 
 
 def parse_params(q: dict) -> ManualRace:
@@ -115,15 +118,24 @@ def model_weight(gap: float) -> float:
     return MODEL_WEIGHT - (MODEL_WEIGHT - MIN_MODEL_WEIGHT) * (gap - GAP_FULL) / (GAP_ZERO - GAP_FULL)
 
 
-def blended_probs(race: ManualRace, weight: float = MODEL_WEIGHT, model=None) -> tuple[Probabilities, dict[int, float]]:
+def market_probs_of(tan: list, model_win: dict[int, float]) -> dict[int, float]:
+    """単勝オッズから市場の1着確率。0.0/空欄(まだ票がない)の艇はモデルの確率を置き、残りの艇を残りの分で割り振る。"""
+    valid = {i + 1: 1 / t for i, t in enumerate(tan) if t}
+    missing = [b for b in range(1, 7) if b not in valid]
+    rest = 1 - sum(model_win[b] for b in missing)
+    tot = sum(valid.values())
+    return {**{b: v / tot * rest for b, v in valid.items()}, **{b: model_win[b] for b in missing}}
+
+
+def blended_probs(race: ManualRace, weight: float = MODEL_WEIGHT, model=None,
+                  market: dict | None = None) -> tuple[Probabilities, dict[int, float]]:
     """モデルの1着確率と単勝オッズから読む市場の1着確率を混ぜ、それを強さにして着順確率を出す。"""
     if model is None:
         model, _, _ = predict(race.jcd, race.entries, race.pred_before)
     model_win = dict(model.win)
-    if race.tan and all(t and t > 0 for t in race.tan):
-        inv = [1 / t for t in race.tan]
-        tot = sum(inv)
-        market = {i + 1: v / tot for i, v in enumerate(inv)}
+    if market is None and race.tan and any(race.tan):
+        market = market_probs_of(race.tan, model_win)
+    if market:
         win = {b: weight * model_win[b] + (1 - weight) * market[b] for b in model_win}
     else:
         return model, model_win
@@ -177,7 +189,9 @@ PROTOCOL_VERSION = "2026-12-22.1"
 EV_MIN = 1.15          # 混合確率 × オッズ の下限
 MODEL_EV_MIN = 1.25    # モデル単独の確率 × オッズ の下限(市場より明らかに高く見ているときだけ)
 WIN_EDGE_MIN = 0.05    # 単勝: モデルの1着確率 − 市場の1着確率 の下限
-TAN_TOTAL_RANGE = (1.15, 1.40)  # 単勝の払戻率80%なら逆数の合計は約1.25〜1.3
+TAN_TOTAL_RANGE = (1.15, 1.40)
+TAN_TOTAL_RANGE_MISSING = (0.90, 1.40)  # 0.0(欠測)の艇があるときは、残りの艇だけの逆数の合計で見る
+MAX_MISSING_ODDS = 2   # 0.0(まだ票がない)を欠測として扱える艇数  # 単勝の払戻率80%なら逆数の合計は約1.25〜1.3
 
 # 荒れ狙い: モデルが1号艇の1着を低く見るレースだけ、配当の高い買い目を買う。
 # 過去データ(2025年で決め、2026年で検証)で回収率が100%を超えた買い方(docs/upset.md)。
@@ -239,45 +253,53 @@ def validate(race: ManualRace, q: dict) -> tuple[list[str], bool, str]:
                 warn.append(f"単勝オッズは締切の{before}分前の値です。締切が近づくと大きく動くことがあるので、"
                             "締切5分前ごろに読み直してください")
     market_ok = False
-    absent = race.absent
-    if race.before and not race.tan and not absent:
-        stop = stop or "単勝オッズ(tan)がないため判定できません。締切5分前ごろの単勝オッズを入れて開き直してください"
-    elif race.tan or absent:
-        raw = q.get("tan") or ""
-        tan = race.tan or [None] * 6
-        reason = ""
-        if "欠" in raw or absent:
-            who = ",".join(map(str, absent)) if absent else "?"
-            reason = f"欠場の艇があります({who}号艇)。このレースは判定に使わないでください"
-        elif any(t is None or t <= 0 for t in tan):
-            bad = [f"{i + 1}号艇={'空欄' if t is None else t}" for i, t in enumerate(tan) if t is None or t <= 0]
-            reason = f"単勝オッズに 0.0 や空欄があります({', '.join(bad)})"
-        elif any(t <= 1.0 for t in tan):
-            bad = [f"{i + 1}号艇={t}" for i, t in enumerate(tan) if t <= 1.0]
-            reason = f"単勝オッズに 1.0 以下の値があります({', '.join(bad)}。読み取りの誤りの可能性が高い)"
+    race.stop_code, race.recover, race.missing = "", "", []
+    if stop:
+        race.stop_code, race.recover = "odds_stale", "reread"
+    if race.before and not race.tan:
+        if not stop:
+            stop = "単勝オッズ(tan)がないため判定できません。締切5分前ごろの単勝オッズを入れて開き直してください"
+            race.stop_code, race.recover = "odds_missing", "reread"
+    elif race.tan:
+        tan = race.tan
+        reason, code, rec = "", "", "reread"
+        missing = [i + 1 for i, t in enumerate(tan) if t is None or t == 0]
+        valid = {i + 1: t for i, t in enumerate(tan) if t}
+        if len(missing) >= MAX_MISSING_ODDS + 1:
+            reason, code = (f"単勝オッズが0.0か空欄の艇が{len(missing)}艇あります({','.join(map(str, missing))}号艇)。"
+                            f"欠測として扱えるのは{MAX_MISSING_ODDS}艇までです"), "odds_too_many_missing"
+        elif any(t < 1.0 for t in valid.values()):
+            bad = [f"{b}号艇={t}" for b, t in valid.items() if t < 1.0]
+            reason, code = f"単勝オッズに1.0未満の値があります({', '.join(bad)}。読み取りの誤りの可能性が高い)", "odds_below_one"
         else:
-            vals = [round(t, 1) for t in tan]
-            same = {v: [i + 1 for i, x in enumerate(vals) if x == v] for v in vals if vals.count(v) >= 2}
+            vals = {b: round(t, 1) for b, t in valid.items()}
+            same: dict[float, list[int]] = {}
+            for b, v in vals.items():
+                same.setdefault(v, []).append(b)
+            same = {v: bs for v, bs in same.items() if len(bs) >= 2}
             desc = "、".join(f"{v}が{'・'.join(map(str, bs))}号艇" for v, bs in same.items())
-            if any(len(bs) >= 3 for bs in same.values()):
-                reason = f"単勝オッズに同じ値が3艇以上並んでいます({desc}。読み取りの誤りの可能性が高い)"
+            total = sum(1 / t for t in valid.values())
+            lo, hi = TAN_TOTAL_RANGE if not missing else TAN_TOTAL_RANGE_MISSING
+            if not (lo <= total <= hi):
+                implied = ", ".join(f"{b}号艇={t}({1 / t:.0%})" for b, t in valid.items())
+                reason, code = (f"単勝オッズ全体の釣り合いが不自然です(逆数の合計 {total:.2f}、ふつうは{lo}〜{hi}。"
+                                f"{'大きすぎる: どこかの値が小さすぎる' if total > hi else '小さすぎる: どこかの値が大きすぎる'}。"
+                                f"読んだ値: {implied})。艇番との対応や読み取り位置を確認してください"), "odds_sum_out_of_range"
+            elif same and q.get("tan_ok") != "1":
+                reason, code, rec = (f"単勝オッズに同じ値の艇があります({desc})。読み直して本当に同じ値なら、"
+                                     "tan_ok=1 を付けて開き直してください(tan_ok=1 は同じ値の艇が何組・何艇あっても効きます)"), \
+                    "odds_duplicate", "reread_then_tan_ok"
             else:
-                total = sum(1 / t for t in tan)
-                if not (TAN_TOTAL_RANGE[0] <= total <= TAN_TOTAL_RANGE[1]):
-                    implied = ", ".join(f"{i + 1}号艇={t}({1 / t:.0%})" for i, t in enumerate(tan))
-                    reason = (f"単勝オッズ全体の釣り合いが不自然です(逆数の合計 {total:.2f}、ふつうは1.25〜1.3。"
-                              f"{'大きすぎる: どこかの値が小さすぎる' if total > TAN_TOTAL_RANGE[1] else '小さすぎる: どこかの値が大きすぎる'}。"
-                              f"読んだ値: {implied})。艇番との対応や読み取り位置を確認してください")
-                elif same and q.get("tan_ok") != "1":
-                    reason = (f"単勝オッズに同じ値が2艇あります({desc})。読み直して本当に同じ値なら、"
-                              "tan_ok=1 を付けて開き直してください")
-                else:
-                    market_ok = True
+                market_ok = True
+                race.missing = missing
+                if missing:
+                    warn.append(f"単勝オッズが0.0の艇({','.join(map(str, missing))}号艇)は、まだ票が入っていない欠測として扱い、"
+                                "残りの艇で判定します(欠測の艇の単勝は買いません)")
         if reason:
             warn.append(reason)
-            if race.before:
-                stop = stop or (reason + "。オッズのページを読み込み直して(古い表示が返るときはURLの最後に "
-                                "&t=現在時刻 を付ける)、正しい値で開き直してください")
+            if race.before and not stop:
+                stop = reason + "。オッズのページを読み込み直して(古い表示が返るときはURLの最後に &t=現在時刻 を付ける)、正しい値で開き直してください"
+                race.stop_code, race.recover = code, rec
     return warn, market_ok, stop
 
 
@@ -294,6 +316,8 @@ def select(race: ManualRace, probs: Probabilities, model_win: dict, model_tables
     # ふつうの期待値の買い目(単勝)
     for b in sorted(probs.win):
         t = race.tan[b - 1]
+        if not t:
+            continue  # 欠測(0.0)の艇の単勝は買わない
         ev, mev = probs.win[b] * t, model_win[b] * t
         if ev >= EV_MIN and mev >= MODEL_EV_MIN and model_win[b] - market_win[b] >= WIN_EDGE_MIN and t <= MAX_ODDS:
             picks.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(b), "prob": round(probs.win[b], 4),
@@ -315,8 +339,10 @@ def select(race: ManualRace, probs: Probabilities, model_win: dict, model_tables
         have = {(p["kind"], p["combo"]) for p in picks}
         top = max(model_win, key=model_win.get)
         t = race.tan[top - 1]
-        ev = probs.win[top] * t
-        if ev >= UPSET_WIN_MIN_EV:
+        ev = probs.win[top] * t if t else 0.0
+        if not t:
+            notes.append(f"単勝{top}は単勝オッズが0.0(欠測)なので買いません")
+        elif ev >= UPSET_WIN_MIN_EV:
             if ("win", str(top)) not in have:
                 picks.append({"kind": "win", "code": "1t", "label": "単勝", "combo": str(top),
                               "prob": round(probs.win[top], 4), "model_prob": round(model_win[top], 4), "odds": t,
@@ -372,14 +398,10 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
             warnings.append(f"{KIND_LABEL[k[0]]} {k[1]} のオッズ {v} は1.0未満なので使いません")
         else:
             odds[k] = v
-    market_win = {}
-    if market_ok:
-        inv = {i + 1: 1 / t for i, t in enumerate(race.tan)}
-        tot = sum(inv.values())
-        market_win = {b: v / tot for b, v in inv.items()}
+    market_win = market_probs_of(race.tan, model_win) if market_ok else {}
     gap = max((abs(model_win[b] - market_win[b]) for b in market_win), default=0.0)
     weight = model_weight(gap) if market_ok else MODEL_WEIGHT
-    probs, _ = blended_probs(race, weight, model_probs)
+    probs, _ = blended_probs(race, weight, model_probs, market_win or None)
     model_tables = {"exacta": model_probs.exacta(), "quinella": model_probs.quinella(), "trio": model_probs.trio()}
     upset = model_win[1] < UPSET_TH
     if market_ok and gap >= GAP_WARN:
@@ -394,7 +416,7 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
     notes += n2
     std_picks: list[dict] = []
     if weight < MODEL_WEIGHT:
-        std_probs, _ = blended_probs(race, MODEL_WEIGHT, model_probs)
+        std_probs, _ = blended_probs(race, MODEL_WEIGHT, model_probs, market_win or None)
         std_picks, _, _ = select(race, std_probs, model_win, model_tables, market_win, odds, upset)
 
     win_eval = []
@@ -402,8 +424,8 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         row = {"boat": b, "prob": round(probs.win[b], 4), "model_prob": round(model_win[b], 4)}
         if market_ok:
             t = race.tan[b - 1]
-            row.update(odds=t, market_prob=round(market_win[b], 4), ev=round(probs.win[b] * t, 3),
-                       model_ev=round(model_win[b] * t, 3))
+            row.update(odds=t or None, market_prob=round(market_win[b], 4), missing=not t,
+                       ev=round(probs.win[b] * t, 3) if t else None, model_ev=round(model_win[b] * t, 3) if t else None)
         win_eval.append(row)
 
     res = {
@@ -441,6 +463,7 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
     elif stop:
         code, decision, picks = "stopped", "判定停止(入力の確認が必要)", []
         res["next"] = stop
+        res["stop_code"], res["recover"] = race.stop_code or "input", race.recover or "reread"
     elif pending and q.get("exacta") != "skip":
         code, decision = "need_exacta_odds", "オッズ待ち(2連単のオッズを入れて開き直す)"
         res["pending_picks"] = picks + pending

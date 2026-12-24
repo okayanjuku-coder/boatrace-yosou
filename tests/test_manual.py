@@ -68,11 +68,11 @@ def test_input_errors_and_pages():
 
 def test_warnings_logging_and_report(monkeypatch):
     c = TestClient(app)
-    bad = c.get(Q.replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=1.0,0.0,12.0,5.2,25.0,15.0")
+    bad = c.get(Q.replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=0.5,0.0,12.0,5.2,25.0,15.0")
                 .replace("motor=38.5,30.2,28.1,45.0,33.3,29.9", "motor=0,0,0,0,0,0")).json()
     assert not bad["market_used"]
-    assert any("0.0" in w for w in bad["warnings"]) and any("モーター" in w for w in bad["warnings"])
-    assert bad["inputs"]["tan"].startswith("1.0")
+    assert any("1.0未満" in w for w in bad["warnings"]) and any("モーター" in w for w in bad["warnings"])
+    assert bad["inputs"]["tan"].startswith("0.5")
     ok = c.get(Q.replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=1.6,5.0,9.0,4.5,20.0,12.0")).json()
     assert ok["market_used"] and len(ok["win_eval"]) == 6
     # 本命でもオッズが安すぎれば単勝は買わない
@@ -107,10 +107,22 @@ def test_upset_guards():
     assert r["decision"].startswith("判定停止") and "20分前" in r["next"] and not r["picks"]
     assert any("9分前" in x for x in c.get(WEAK + "&odds_at=20:31").json()["warnings"])
     # オッズの異常は判定停止
-    for bad in ("1.0,4.3,3.2,4.5,24.0,11.0", "3.5,15.0,15.0,15.0,24.0,11.0", "3.5,4.3,3.2,4.5,24.0,0.0",
-                "9.0,9.5,8.0,9.9,24.0,11.0"):
+    for bad in ("1.0,4.3,3.2,4.5,24.0,11.0", "3.5,15.0,15.0,15.0,24.0,11.0", "3.5,4.3,3.2,0.5,24.0,11.0",
+                "9.0,9.5,8.0,9.9,24.0,11.0", "0.0,0.0,0.0,4.5,24.0,11.0"):
         rb = c.get(WEAK.replace("tan=3.5,4.3,3.2,4.5,24.0,11.0", "tan=" + bad)).json()
         assert rb["decision"].startswith("判定停止") and not rb["picks"], (bad, rb["decision"])
+        assert rb["stop_code"] and rb["recover"], rb
+    # 0.0 が2艇までは欠測として判定を続ける(その艇の単勝は買わない)
+    zm = c.get(WEAK_BUY.replace("tan=3.5,4.3,3.2,4.5,24.0,11.0", "tan=3.5,4.3,3.2,4.5,0.0,0.0")).json()
+    assert zm["decision_code"] != "stopped" and zm["market_used"], zm["decision"]
+    assert any("欠測" in w for w in zm["warnings"]) and not any(p["kind"] == "win" and p["combo"] in "56" for p in zm["picks"])
+    # 1.0 は正常値
+    one = c.get(Q.replace("tan=1.5,6.5,9.0,5.2,25.0,15.0", "tan=1.0,9.0,12.0,9.5,40.0,30.0")).json()
+    assert one["decision_code"] != "stopped", one.get("next")
+    # tan_ok=1 は同じ値が何組あっても効く
+    two = WEAK_BUY.replace("tan=3.5,4.3,3.2,4.5,24.0,11.0", "tan=3.5,4.3,3.5,4.3,24.0,11.0")
+    assert c.get(two).json()["stop_code"] == "odds_duplicate"
+    assert c.get(two + "&tan_ok=1").json()["decision_code"] != "stopped"
     ab = c.get(WEAK.replace("tan=3.5,4.3,3.2,4.5,24.0,11.0", "tan=3.5,4.3,3.2,欠,24.0,11.0")).json()
     assert ab["decision_code"] == "withdrawn" and "4号艇" in ab["decision"]
     assert c.get(WEAK + "&absent=5").json()["decision_code"] == "withdrawn"
@@ -198,8 +210,8 @@ def test_overwrite_reasons_paper_ev_and_early_weather(monkeypatch):
     c = TestClient(app)
     # 「買う」のあと最終判定が停止になれば、買い目と予算は上書きで消える
     assert c.get(WEAK_BUY).json()["decision_code"] == "buy" and store.spent_on("20261215") == 300
-    st = c.get(WEAK_BUY.replace("tan=3.5,4.3,3.2,4.5,24.0,11.0", "tan=3.5,4.3,3.2,4.5,24.0,0.0")).json()
-    assert st["decision_code"] == "stopped" and "6号艇=0.0" in st["next"]
+    st = c.get(WEAK_BUY.replace("tan=3.5,4.3,3.2,4.5,24.0,11.0", "tan=3.5,4.3,3.2,4.5,24.0,0.5")).json()
+    assert st["decision_code"] == "stopped" and "6号艇=0.5" in st["next"]
     assert store.spent_on("20261215") == 0 and c.get("/api/report").json()["picks"]["bets"] == 0
     # 一次判定でも気象を使う
     early = WEAK.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("&tan=3.5,4.3,3.2,4.5,24.0,11.0", "")

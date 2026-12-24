@@ -227,3 +227,22 @@ def test_overwrite_reasons_paper_ev_and_early_weather(monkeypatch):
     assert all("ev_at_weight" in p and p["weight_used_for_ev"] == 0.5 for p in r["paper_picks"])
     rep = c.get("/api/report").json()
     assert "results_missing" in rep and all("buy" in g and "paper" in g for g in rep["by_gap"])
+
+
+def test_result_tan_dnf_noex_drift_and_since():
+    c = TestClient(app)
+    r = c.get(WEAK_BUY).json()
+    assert r["decided_by"]["ev_field"] == "ev_at_weight" and all("ev_at_weight" in p for p in r["picks"])
+    # 確定オッズの1.0は受け付け、1.0未満は艇ごとの理由つきで拒否
+    ok = c.get("/api/m/result?hd=20261215&jcd=24&rno=12&order=1-3-2&dnf=4,5,6&t1=1:100"
+               "&tan=1.0,4.4,3.0,4.6,25.0,12.0").json()
+    assert ok["recorded"] and ok["final_tan_recorded"] and ok["complete"] and not ok["warnings"]
+    ng = c.get("/api/m/result?hd=20261215&jcd=24&rno=11&order=1-2-3-4-5-6&tan=0.5,4.4,3.0,4.6,25.0,12.0").json()
+    assert not ng["final_tan_recorded"] and any("1号艇=0.5" in w for w in ng["warnings"])
+    rep = c.get("/api/report").json()
+    assert rep["results_partial"] == 0 and rep["odds_drift"]["win_picks"]["n"] == 1
+    assert rep["odds_drift"]["by_band"][1]["n"] >= 1
+    assert c.get("/api/report?since=20261216").json()["races_logged"] == 0
+    # 展示が未発表なら noex=1 で最終判定(買い目は記録のみ)
+    ne = c.get(WEAK_BUY.replace("&ex=6.95,6.70,6.72,6.74,6.85,6.79", "").replace("rno=12", "rno=10") + "&noex=1").json()
+    assert ne["decision_code"] == "record_noex" and not ne["picks"] and ne["paper_picks"], ne["decision"]

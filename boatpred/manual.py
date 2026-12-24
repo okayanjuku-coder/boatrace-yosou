@@ -101,6 +101,13 @@ def parse_params(q: dict) -> ManualRace:
         for i, v in enumerate(re.split(r"[,、\s]+", (q.get(name) or "").strip())):
             if v.strip() in ("欠", "欠場") and i < 6:
                 absent = sorted(set(absent) | {i + 1})
+    if before is None and q.get("noex") == "1":
+        # 展示が未発表のまま締切が近い: 展示タイムなしで最終判定する(買わずに記録のみ)
+        if course and sorted(c for c in course if c) != list(range(1, 7)):
+            raise InputError("course は1〜6を1回ずつ入れてください(例: 1,2,3,4,5,6)")
+        before = BeforeInfo(exhibition_time={}, tilt={},
+                            start_course={i + 1: c for i, c in enumerate(course)} if course else {},
+                            start_st={}, weather={"風速": q.get("wind", ""), "波高": q.get("wave", "")})
     pred_before = before
     if before is None and (q.get("wind") or q.get("wave")):
         # 展示前でも気象が分かれば予想に使う(展示タイムとコースは空のまま)
@@ -183,7 +190,7 @@ def parse_odds(raw: str | None) -> dict[tuple[str, str], float]:
     return out
 
 
-PROTOCOL_VERSION = "2026-12-22.1"
+PROTOCOL_VERSION = "2026-12-25.1"
 
 # 判定の基準(期待値ベース)
 EV_MIN = 1.15          # 混合確率 × オッズ の下限
@@ -472,6 +479,10 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
                        " の形で付けて開き直してください(need_odds がその点を買ってよい最低のオッズ)。"
                        "2連単のオッズが読めないときは exacta=skip を付けて開き直すと、2連単なしで判定します。")
         picks = []
+    elif picks and q.get("noex") == "1" and not q.get("ex"):
+        code, decision = "record_noex", "記録のみ(展示が未発表のため購入しない)"
+        res["paper_picks"] = picks
+        picks = []
     elif not picks and std_picks:
         code, decision = "record_gap", "記録のみ(モデルと市場の食い違いで重みを下げたため購入しない)"
         adj_ex = probs.exacta()
@@ -480,6 +491,7 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
                 adj_ex.get(tuple(int(x) for x in p["combo"].split("-")), 0.0)
             p["prob_at_weight"] = round(ap, 4)
             p["ev_at_weight"] = round(ap * p["odds"], 3) if p.get("odds") else None
+            p["ev_standard"] = p["ev"]
             p["weight_used_for_ev"] = MODEL_WEIGHT
         res["paper_picks"] = std_picks
         res["next"] = (f"記録のみです。paper_picks の ev は標準の重み{MODEL_WEIGHT}での期待値、ev_at_weight は"
@@ -498,6 +510,15 @@ def run(q: dict, hd: str, now_iso: str) -> dict:
         store.save_picks(hd, race.jcd, race.rno, race.deadline,
                          [{"kind": p["kind"], "combo": p["combo"], "stake": p["stake"], "odds": p["odds"],
                            "prob": p["prob"], "ev": p["ev"]} for p in picks], now_iso)
+    for p in picks + res.get("paper_picks", []) + res.get("pending_picks", []):
+        p.setdefault("ev_at_weight", p.get("ev"))
+    res["decided_by"] = {
+        "ev_field": "ev_at_weight", "model_weight": round(weight, 3),
+        "thresholds": {"upset_win": UPSET_WIN_MIN_EV, "upset_exacta": UPSET_MIN_EV, "ev_rule": EV_MIN,
+                       "ev_rule_model_only": MODEL_EV_MIN},
+        "explain": ("買う・見送りは、各買い目の ev_at_weight(このレースのモデルの重みで混ぜた確率×オッズ)が"
+                    "しきい値以上かで決める。record_gap の paper_picks の ev_standard は標準の重み0.5での参考値で、判定には使わない"),
+    }
     res.update(decision_code=code, decision=decision, picks=picks,
                spent_today=spent + (cost if code == "buy" else 0), daily_budget=DAILY_BUDGET)
     res["summary"] = (f"{res['venue']}{race.rno}R: " + ("、".join(
@@ -521,7 +542,7 @@ def status(q: dict) -> dict:
     rno = int(q.get("rno", "0") or 0)
     if not (re.fullmatch(r"\d{8}", hd) and jcd in VENUES and 1 <= rno <= 12):
         raise InputError("hd(日付8桁)・jcd・rno が必要です")
-    return {"protocol_version": PROTOCOL_VERSION, "race": f"{hd} {VENUES[jcd]}{rno}R",
+    return {"protocol_version": PROTOCOL_VERSION, "version_check": "not_required", "race": f"{hd} {VENUES[jcd]}{rno}R",
             **store.race_status(hd, jcd, rno)}
 
 
@@ -546,7 +567,7 @@ def cancel(q: dict, now_iso: str) -> dict:
         "source": "muse", "model": last.get("model", ""), "inputs": last.get("inputs"),
         "win_prob": last.get("win_prob"), "model_win_prob": last.get("model_win_prob"), "odds": last.get("odds"),
         "decision": f"取り消し({reason})", "picks": [], "warnings": []})
-    return {"protocol_version": PROTOCOL_VERSION, "decision_code": "cancelled",
+    return {"protocol_version": PROTOCOL_VERSION, "version_check": "not_required", "decision_code": "cancelled",
             "cancelled": f"{hd} {VENUES[jcd]}{rno}R", "spent_today": store.spent_on(hd)}
 
 
@@ -591,13 +612,22 @@ def settle(q: dict) -> dict:
             final_tan = _list(q.get("tan"), "tan")
         except InputError as e:
             extra_warn.append(f"確定オッズ(tan)を記録できませんでした: {e}")
-        if final_tan and any(t is None or t <= 1.0 for t in final_tan):
-            extra_warn.append("確定オッズ(tan)に 1.0 以下や空欄があるので記録しませんでした")
-            final_tan = None
-    if len(order) < 6:
-        extra_warn.append(f"着順が{len(order)}着までしかありません。分かったら6着まで入れて送り直してください")
-    store.save_result(hd, jcd, rno, order, payouts, final_tan=final_tan)
+        if final_tan:
+            bad = [f"{i + 1}号艇={'空欄' if t is None else t}" for i, t in enumerate(final_tan) if t is None or t < 1.0]
+            if bad:
+                extra_warn.append(f"確定オッズ(tan)を記録しませんでした。確定オッズは1.0以上のはずですが、"
+                                  f"{', '.join(bad)} でした(欠場の艇は「欠」ではなく、その艇を含めずに記録できないため、"
+                                  "欠場のあるレースは tan を省いてください)")
+                final_tan = None
+    dnf = sorted({int(x) for x in re.findall(r"[1-6]", q.get("dnf") or "")} - set(order))
+    if len(order) + len(dnf) < 6:
+        extra_warn.append(f"着順が{len(order)}着までしかありません。分かったら6着まで入れて送り直してください"
+                          "(転覆・失格・欠場で着順がつかない艇は dnf=艇番 で入れると、そろったものとして扱います)")
+    store.save_result(hd, jcd, rno, order, payouts, final_tan=final_tan, dnf=dnf)
+    saved = store.race_status(hd, jcd, rno)
     return {"protocol_version": PROTOCOL_VERSION, "settled": f"{hd} {VENUES[jcd]}{rno}R",
-            "final_tan_recorded": bool(final_tan), "warnings": extra_warn,
-            "already_settled": already,
+            "recorded": saved["result_recorded"], "finish": saved["finish"],
+            "complete": len(saved["finish"] or []) + len((saved["payouts"] or {}).get("_dnf", [])) >= 6,
+            "final_tan_recorded": bool((saved["payouts"] or {}).get("_tan")), "warnings": extra_warn,
+            "already_settled": already, "version_check": "not_required",
             "note": "同じレースを送り直しても二重には記録されません(上書き)" , **store.stats()}

@@ -7,7 +7,9 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <h1>答え合わせ</h1>
 <p>記録したレース: {{ s.races_logged }}(結果あり {{ s.races_with_result }})/ 保存先: {{ s.storage }}</p>
 <p>判定の内訳: {% for k, v in s.decision_counts.items() %}{{ k }} {{ v }}件{% if not loop.last %} / {% endif %}{% endfor %}<br>
-<b>判定したのに結果が未記録のレース(今日より前): {{ s.results_missing }}件</b>{% if s.results_missing_races %}({{ s.results_missing_races|join("、") }}){% endif %}<br>
+{% if s.since %}<b>{{ s.since }} 以降のレースだけを集計しています</b>(?since=YYYYMMDD で変更、外すと全期間)<br>{% else %}全期間を集計しています(?since=20261225 のように付けると、その日以降だけ)<br>{% endif %}
+<b>判定したのに結果が未記録のレース(今日より前): {{ s.results_missing }}件</b>{% if s.results_missing_races %}({% for r in s.results_missing_races %}{{ r.race }}{% if not loop.last %}、{% endif %}{% endfor %}){% endif %}<br>
+<b>着順が6着までそろっていないレース: {{ s.results_partial }}件</b>{% if s.results_partial_races %}({% for r in s.results_partial_races %}{{ r.race }}{% if not loop.last %}、{% endif %}{% endfor %}){% endif %}<br>
 市場と比べられるレース: {{ s.races_with_market }}(うち確定オッズあり {{ s.final_odds_recorded }})</p>
 <h2>1着確率の当たり具合</h2>
 <table><tr><th>予想した確率</th><th>件数</th><th>予想の平均</th><th>実際に1着</th><th>単勝の回収率</th></tr>
@@ -32,6 +34,12 @@ table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #e5e7eb;
 <td>{% if g.market_top_hit is not none %}{{ (g.market_top_hit*100)|round(1) }}%{% else %}-{% endif %}</td>
 <td>{{ g.pick_races }}</td><td>{{ g.pick_hit_races }}</td><td>{% if g.roi is not none %}{{ (g.roi*100)|round(1) }}%{% else %}-{% endif %}</td>
 {% for k in ["buy", "paper"] %}<td>{{ g[k].races }} / {% if g[k].roi is not none %}{{ (g[k].roi*100)|round(1) }}%{% else %}-{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</table>
+<h2>判定時オッズと確定オッズのずれ(単勝)</h2>
+<p>{{ s.odds_drift.note }}</p>
+<table><tr><th></th><th>艇数</th><th>平均</th><th>中央</th><th>下位10%</th><th>上位10%</th><th>3割以上下がった割合</th></tr>
+<tr><td>買い目にした単勝</td>{% set d = s.odds_drift.win_picks %}<td>{{ d.n }}</td><td>{{ d.mean or '-' }}</td><td>{{ d.median or '-' }}</td><td>{{ d.p10 or '-' }}</td><td>{{ d.p90 or '-' }}</td><td>{% if d.dropped_30pct is defined %}{{ (d.dropped_30pct*100)|round(1) }}%{% else %}-{% endif %}</td></tr>
+{% for d in s.odds_drift.by_band %}<tr><td>判定時 {{ d.band }}</td><td>{{ d.n }}</td><td>{{ d.mean or '-' }}</td><td>{{ d.median or '-' }}</td><td>{{ d.p10 or '-' }}</td><td>{{ d.p90 or '-' }}</td><td>{% if d.dropped_30pct is defined %}{{ (d.dropped_30pct*100)|round(1) }}%{% else %}-{% endif %}</td></tr>{% endfor %}
 </table>
 <h2>判定の種類別・場別の成績(買い目があったレース)</h2>
 {% for title, rows in [("判定の種類別", s.by_decision), ("場別", s.by_venue)] %}

@@ -37,7 +37,7 @@ def stage_of(p: dict) -> str:
 
 def category_of(p: dict) -> str:
     d = p.get("decision") or ""
-    for key, label in (("買う", "buy"), ("記録のみ(予算", "record_budget"), ("記録のみ", "record_gap"),
+    for key, label in (("買う", "buy"), ("記録のみ(予算", "record_budget"), ("記録のみ(展示", "record_noex"), ("記録のみ", "record_gap"),
                        ("取り消し", "cancelled"), ("見送り(欠場", "withdrawn"), ("判定停止", "stopped"), ("見送り(1号艇", "out_of_scope"),
                        ("展示待ち", "waiting"), ("オッズ待ち", "waiting_odds"), ("見送り", "skip")):
         if d.startswith(key):
@@ -45,7 +45,7 @@ def category_of(p: dict) -> str:
     return "other"
 
 
-CATEGORY_JA = {"buy": "買う", "record_budget": "記録のみ(予算オーバー)", "record_gap": "記録のみ(食い違いで重みを下げた/旧版の食い違い)",
+CATEGORY_JA = {"buy": "買う", "record_budget": "記録のみ(予算オーバー)", "record_gap": "記録のみ(食い違いで重みを下げた/旧版の食い違い)", "record_noex": "記録のみ(展示未発表)",
                "cancelled": "取り消し", "withdrawn": "欠場で見送り", "stopped": "判定停止", "out_of_scope": "対象外の見込み",
                "waiting": "展示待ちのまま", "waiting_odds": "2連単オッズ待ちのまま", "skip": "見送り", "other": "その他"}
 
@@ -150,8 +150,46 @@ def by_gap(done: list[dict]) -> list[dict]:
     return out
 
 
-def report() -> dict:
+DRIFT_BANDS = [(1.0, 3.0), (3.0, 10.0), (10.0, 30.0), (30.0, 10000.0)]
+
+
+def odds_drift(done: list[dict]) -> dict:
+    """判定時の単勝オッズと確定単勝オッズのずれ(確定 ÷ 判定時)。買い目にした単勝と、全艇の帯別。"""
+    def summary(rs):
+        if not rs:
+            return {"n": 0}
+        rs = sorted(rs)
+        return {"n": len(rs), "mean": round(sum(rs) / len(rs), 3), "median": round(rs[len(rs) // 2], 3),
+                "p10": round(rs[len(rs) // 10], 3), "p90": round(rs[min(len(rs) - 1, len(rs) * 9 // 10)], 3),
+                "dropped_30pct": round(sum(r < 0.7 for r in rs) / len(rs), 3)}
+    bands = {b: [] for b in DRIFT_BANDS}
+    picks = []
+    for p in done:
+        jt = (p.get("odds") or {}).get("tan")
+        ft = (p.get("payouts") or {}).get("_tan")
+        if not jt or not ft:
+            continue
+        for i in range(6):
+            if not jt[i] or not ft[i]:
+                continue
+            r = ft[i] / jt[i]
+            for lo, hi in DRIFT_BANDS:
+                if lo <= jt[i] < hi:
+                    bands[(lo, hi)].append(r)
+        for pk in p["picks"] or []:
+            if pk["kind"] == "win" and jt[int(pk["combo"]) - 1] and ft[int(pk["combo"]) - 1]:
+                picks.append(ft[int(pk["combo"]) - 1] / jt[int(pk["combo"]) - 1])
+    return {"win_picks": summary(picks),
+            "by_band": [{"band": f"{lo:g}〜{hi:g}倍" if hi < 1000 else f"{lo:g}倍以上", **summary(v)}
+                        for (lo, hi), v in bands.items()],
+            "note": "比 = 確定オッズ ÷ 判定時オッズ。1より小さいほど締切までに下がった(人気が集まった)。"
+                    "2連単は確定オッズが分からないため、単勝だけで見ている"}
+
+
+def report(since: str = "") -> dict:
     preds = store.latest_predictions()
+    if since:
+        preds = [p for p in preds if p["hd"] >= since]
     done = [p for p in preds if p["finish"]]
     rule = {"bought": [0, 0, 0, 0], "record_only": [0, 0, 0, 0]}
     for p in done:
@@ -165,15 +203,21 @@ def report() -> dict:
     def fmt(r):
         return {"races": r[0], "stake": r[1], "payout": r[2], "hit_races": r[3],
                 "roi": round(r[2] / r[1], 3) if r[1] else None}
-    unrecorded = [f"{p['hd']} {VENUES.get(p['jcd'], p['jcd'])}{p['rno']}R" for p in preds
-                  if not p["finish"] and p["hd"] < store_today()]
+    def ref(p):
+        return {"hd": p["hd"], "jcd": p["jcd"], "rno": p["rno"], "race": f"{p['hd']} {VENUES.get(p['jcd'], p['jcd'])}{p['rno']}R"}
+    unrecorded = [ref(p) for p in preds if not p["finish"] and p["hd"] < store_today()]
+    partial = [ref(p) for p in done
+               if len(p["finish"]) + len((p.get("payouts") or {}).get("_dnf", [])) < 6]
     counts = defaultdict(int)
     for p in preds:
         counts[category_of(p)] += 1
     return {
         "storage": store.backend(),
         "races_logged": len(preds), "races_with_result": len(done),
-        "results_missing": len(unrecorded), "results_missing_races": unrecorded[-50:],
+        "since": since or None,
+        "results_missing": len(unrecorded), "results_missing_races": unrecorded,
+        "results_partial": len(partial), "results_partial_races": partial,
+        "odds_drift": odds_drift(done),
         "races_with_market": sum(1 for p in done if market_of(p)),
         "races_with_judgment_odds": sum(1 for p in done if _market((p.get("odds") or {}).get("tan"))),
         "final_odds_recorded": sum(1 for p in done if _market((p.get("payouts") or {}).get("_tan"))),

@@ -137,11 +137,14 @@ def log_prediction(row: dict) -> None:
              j(row.get("odds")), row.get("decision", ""), j(row.get("picks")), j(row.get("warnings"))))
 
 
-def save_result(hd: str, jcd: str, rno: int, finish: list[int], payouts: dict, final_tan: list | None = None) -> None:
+def save_result(hd: str, jcd: str, rno: int, finish: list[int], payouts: dict, final_tan: list | None = None,
+                dnf: list[int] | None = None) -> None:
     """結果を保存する。final_tan(締切後の確定単勝オッズ、1〜6号艇)は payouts の "_tan" に入れる。"""
     pay = {k: {"-".join(map(str, c)): y for c, y in v.items()} for k, v in payouts.items()}
     if final_tan:
         pay["_tan"] = final_tan
+    if dnf:
+        pay["_dnf"] = dnf
     with _lock, _db() as (c, pg):
         old = c.execute(_q("SELECT payouts FROM results WHERE hd=? AND jcd=? AND rno=?", pg), (hd, jcd, rno)).fetchone()
         if old and old[0]:

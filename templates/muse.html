@@ -32,9 +32,16 @@ URLに入れてこのアプリを開くと、予想と買い目が返ります�
 <h2>判定は decision_code で見る</h2>
 <p>判定の文章(<code>decision</code>・<code>rule</code>・<code>summary</code>)には「記録のみ」「対象外」などの言葉が混ざるので、文字列で判定を見分けないでください。<code>decision_code</code> を使ってください:
 <code>out_of_scope</code>(対象外の見込み)・<code>waiting_exhibition</code>(展示待ち)・<code>need_exacta_odds</code>(2連単のオッズ待ち)・<code>stopped</code>(判定停止)・
-<code>skip</code>(見送り)・<code>withdrawn</code>(欠場ありで見送り)・<code>record_gap</code>(記録のみ・食い違い)・<code>record_budget</code>(記録のみ・予算)・<code>buy</code>(買う)。</p>
+<code>skip</code>(見送り)・<code>record_noex</code>(記録のみ・展示未発表)・<code>withdrawn</code>(欠場ありで見送り)・<code>record_gap</code>(記録のみ・食い違い)・<code>record_budget</code>(記録のみ・予算)・<code>buy</code>(買う)。</p>
 <p>過去データ(2026年、学習に使っていない期間)では回収率が100%を超えましたが、的中は単勝で4〜5割、2連単は1〜2割で、負けが続く日もあります。
 返ってきた <code>warnings</code>(警告)は必ず利用者に伝えてください。</p>
+<h2>版について</h2>
+<p>版を照合するのは判定(<code>/api/m</code>)だけです。結果の記録(<code>/api/m/result</code>)・状態の確認(<code>/api/m/status</code>)・取り消し(<code>/api/m/cancel</code>)は、
+版が変わっても同じ形で受け付けます(応答の <code>version_check</code> が <code>not_required</code>)。前日の版で判定したレースの結果も、そのまま記録してください。
+新しい版の公開は、結果記録が終わった明け方(4:00ごろ)だけにします。</p>
+<h2>単勝オッズの0.0と1.0</h2>
+<p>締切前の単勝オッズの <b>0.0</b> は、まだ票が入っていない艇として「欠測」扱いにし、残りの艇で判定を続けます(2艇まで。欠測の艇の単勝は買いません)。そのまま 0.0 と入れてください。
+<b>1.0</b> は正常な値として扱います(判定時・確定時とも)。</p>
 <h2>判定が止まるとき</h2>
 <p>単勝オッズに 0.0・1.0以下・同じ値が3艇以上・全体の釣り合いの異常・欠場があるとき、またはオッズを読んだ時刻(<code>odds_at</code>)が締切の10分より前のときは、
 判定が「判定停止(入力の確認が必要)」になり、理由が <code>next</code> に出ます。理由には、どの艇のどの値がどう異常かが入ります
@@ -86,7 +93,10 @@ URLに入れてこのアプリを開くと、予想と買い目が返ります�
  <b><code>tan</code> は締切後の確定単勝オッズ</b>(単勝オッズのページを結果のあとに開くと確定値が出ます)。判定しなかったレースも含めて全レースで入れてください。モデルと市場のどちらが正確かを比べる材料になります。<br>
 (<code>order</code>=着順を1着から「-」区切り(例 order=1-4-2-3-5-6)、t1=単勝, t2=2連単, f2=2連複, f3=3連複 の「組番:払戻金」。単勝は t1=1:150 の形)を開く。これまでの回収率も返る。<br>
  見送ったレースも、着順(<code>order</code>)と単勝・2連単の払戻(<code>t1</code>, <code>t2</code>)を記録してください。
- 結果ページに着順表がない(払戻だけの表示)ときは、分かる分だけ記録し、あとで読み直して着順を補ってください。送り直しても二重には記録されません(応答の <code>already_settled</code> が true なら記録済み)。確率の当たり具合の答え合わせに使います。答え合わせは <code>{{ base }}/stats?key=KEY</code> で見られます。</li>
+ 転覆・失格・欠場で着順がつかない艇は <code>dnf=2,5</code> のように入れてください(それで着順がそろったものとして扱い、警告が止まります)。
+ 応答の <code>recorded</code> が true なら記録済み、<code>complete</code> が true なら着順もそろっています。
+ 結果ページに着順表がない(払戻だけの表示)ときは、分かる分だけ記録し、あとで読み直して着順を補ってください。送り直しても二重には記録されません(応答の <code>already_settled</code> が true なら記録済み)。確率の当たり具合の答え合わせに使います。答え合わせは <code>{{ base }}/stats?key=KEY</code> で見られます(<code>&amp;since=20261225</code> を付けるとその日以降だけ)。
+ 結果が未記録のレースと、着順がそろっていないレースの一覧も、そのページと <code>/api/report</code> の <code>results_missing_races</code>・<code>results_partial_races</code> に出ます。</li>
 </ol>
 <p>公式サイトへの負担を避けるため、ページは必要なものだけを、普通に閲覧する速さで開いてください。</p>
 <p style="color:#6b7280">舟券は売上の約25%が控除され、平均の払戻率は約75%です。この予想は損を減らすための目安で、儲けを保証しません。</p>

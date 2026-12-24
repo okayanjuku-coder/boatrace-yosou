@@ -219,14 +219,14 @@ from . import stats  # noqa: E402
 
 
 @app.get("/api/report", dependencies=[Depends(check_key)])
-def api_report():
-    """記録した予想と結果の答え合わせ(確率の帯ごとの的中率と回収率)。"""
-    return stats.report()
+def api_report(since: str = Query("", pattern=r"^(\d{8})?$")):
+    """記録した予想と結果の答え合わせ。since=YYYYMMDD でその日以降だけ。"""
+    return stats.report(since)
 
 
 @app.get("/stats", response_class=HTMLResponse, dependencies=[Depends(check_key)])
-def page_report(request: Request):
-    return templates.TemplateResponse(request, "stats.html", {"s": stats.report()})
+def page_report(request: Request, since: str = Query("", pattern=r"^(\d{8})?$")):
+    return templates.TemplateResponse(request, "stats.html", {"s": stats.report(since)})
 
 
 @app.get("/api/log", dependencies=[Depends(check_key)])
